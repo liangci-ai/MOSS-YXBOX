@@ -6,7 +6,7 @@
      永远位于所有绘制框的最底层，背景图之间的图层顺序单独控制；
   3. 列表：画布下方逐行列出每个框 / 每张背景图，可直接编辑，每个参数都能单独上锁；
   4. 编译：把画布内容编译成 MOSS-Image 的布局提示词
-     （与官方 MOSSImageLayoutPrompt 逐字节一致）。
+     （沿用官方 MOSSImageLayoutPrompt 的坐标与字段，另支持整图和各框的完整调色板）。
 
 说明：本文件不修改、不依赖任何第三方文件，只在运行时调用 ComfyUI 自带的官方模块
 （comfy_extras.nodes_bounding_boxes / comfy_extras.nodes_moss_image）来保证行为一致；
@@ -74,15 +74,33 @@ def _clamp(value, low, high):
 
 
 def _hex_rgb(value):
-    text = str(value or "").strip().lstrip("#")
+    if not isinstance(value, str):
+        return None
+    text = value.strip().removeprefix("#")
+    if not re.fullmatch(r"[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?", text):
+        return None
     if len(text) == 3:
         text = "".join(ch * 2 for ch in text)
-    if len(text) != 6:
-        return None
-    try:
-        return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
-    except ValueError:
-        return None
+    return tuple(int(text[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _read_palette(item):
+    """只读提示词色板，不把画布边框的 displayColor 当成出图颜色。"""
+    if not isinstance(item, dict):
+        return []
+    colors = item.get("palette")
+    if colors is None:
+        colors = item.get("color_palette")
+    if not isinstance(colors, list):
+        return []
+    return ["#%02X%02X%02X" % rgb for color in colors if (rgb := _hex_rgb(color)) is not None]
+
+
+def _summary_palette(data):
+    # 画布按 summaryPalette 保存，外部草稿和已编译的布局都用 summary.palette。
+    if data.get("summaryPalette") is not None:
+        return _read_palette({"palette": data["summaryPalette"]})
+    return _read_palette(data.get("summary"))
 
 
 def _multiple(value):
@@ -146,7 +164,7 @@ def _rect_of(item, default_w=0.0, default_h=0.0):
 
 
 def _parse_canvas(raw):
-    """把隐藏参数「画布数据」解析成 (boxes, bgs, 宽, 高, 前置提示词, 后置提示词)。
+    """把隐藏参数「画布数据」解析成 (boxes, bgs, 宽, 高, 前置提示词, 后置提示词, 整图色板)。
 
     坐标一律是像素、左上角原点（前端负责把它和左下角原点的显示坐标互换）。
     bgs 是背景图列表，顺序与输入顺序一致（背景图、背景图2…）。
@@ -168,13 +186,12 @@ def _parse_canvas(raw):
         if rect is None:
             continue
         x, y, w, h = rect
-        palette = [str(c).upper() for c in (item.get("palette") or []) if isinstance(c, str) and c.strip()]
         boxes.append({
             "type": TYPE_ALIASES.get(str(item.get("type") or "").strip(), "物体框"),
             "x": x, "y": y, "w": w, "h": h,
             "text": str(item.get("text") or ""),
             "desc": str(item.get("desc") or ""),
-            "palette": palette[:5],
+            "palette": _read_palette(item),
             # 列表里的「眼睛」：隐藏的框不画进预览，也不参与布局提示词编译
             "hidden": bool(item.get("hidden")),
         })
@@ -223,7 +240,7 @@ def _parse_canvas(raw):
     suffix = data.get("suffix")
     prefix = prefix.strip() if isinstance(prefix, str) else ""
     suffix = suffix.strip() if isinstance(suffix, str) else ""
-    return boxes, bgs, canvas_w, canvas_h, prefix, suffix
+    return boxes, bgs, canvas_w, canvas_h, prefix, suffix, _summary_palette(data)
 
 
 def _boxes_to_regions(boxes, canvas_w, canvas_h):
@@ -421,11 +438,11 @@ def _compose_backgrounds(bg_arrays, bg_entries, width, height, fit, source_array
 # 每次执行后 run() 都会把背景图另存成一个新的临时拷件，前端顺手把新地址写回存档，
 # 于是这串 JSON 每轮都不一样。要是把它一起算进 IS_CHANGED 的指纹，下游所有节点
 # （尤其是反推提示词节点）每轮都会因为「缓存签名变了」而重跑，固定种子也拦不住。
-_CANVAS_VOLATILE_KEYS = ("url", "background_images", "stamp", "temp")
+_CANVAS_VOLATILE_KEYS = ("url", "background_images", "stamp", "temp", "displayColor")
 
 
 def _stable_canvas_text(raw):
-    """把画布数据里纯显示用的临时地址剔掉，只留真正影响出图的几何与文字。
+    """剔除纯显示用的临时地址和边框色，保留影响出图的几何、文字与调色板。
 
     返回「标准化后的字符串」：同内容不同临时地址 → 同一个字符串 → 同一个指纹。
     解析不出来就原样返回（宁可多算一次，也不能让指纹退化）。
@@ -491,21 +508,26 @@ def _build_elements(regions):
     try:
         from comfy_extras import nodes_bounding_boxes as official
 
-        return official.build_elements(regions)
+        elements = official.build_elements(regions)
+        if len(elements) == len(regions):
+            # 官方 Create Bounding Boxes 只保留前五色；按原顺序补回完整色板。
+            for element, region in zip(elements, regions):
+                if region.get("palette"):
+                    element["color_palette"] = list(region["palette"])
+            return elements
     except Exception:
         pass
 
     elements = []
     for region in regions:
         etype = "text" if region.get("type") == "text" else "obj"
-        element = {}
+        element = {"type": etype}
         element["bbox"] = _norm_bbox(region)
         if etype == "text":
             element["text"] = region.get("text", "")
         element["desc"] = region.get("desc", "")
-        palette = [c.upper() for c in region.get("palette") or [] if isinstance(c, str) and c][:5]
-        if palette:
-            element["color_palette"] = palette
+        if region.get("palette"):
+            element["color_palette"] = list(region["palette"])
         elements.append(element)
     return elements
 
@@ -599,7 +621,7 @@ def _layout_item_rect(item, centered, src_w, src_h):
 
 
 def _layout_from_text(text, canvas_w, canvas_h):
-    """把上游文本解析成 (整体描述, 框列表)；不是布局 JSON 就返回 None。
+    """把上游文本解析成 (整体描述, 框列表, 整图色板)；不是布局 JSON 就返回 None。
 
     框列表与「画布数据」里的结构一致：像素、左上角原点，且列表第一项是
     画面最上层（上传的 items 是从背景到前景，这里倒过来）。
@@ -613,8 +635,15 @@ def _layout_from_text(text, canvas_w, canvas_h):
         return None
     if not isinstance(data, dict):
         return None
+    summary = data.get("summary")
+    caption = summary.get("caption") if isinstance(summary, dict) else None
+    caption = str(caption or data.get("caption") or "").strip()
+    summary_palette = _summary_palette(data)
     items = _layout_items_of(data)
     if not items:
+        # 只有整图信息的草稿仍可导回；主输出继续只返回描述原文。
+        if summary_palette or (isinstance(summary, dict) and caption):
+            return caption, [], summary_palette
         return None
     try:
         src_w = float(data.get("width") or 0)
@@ -689,25 +718,18 @@ def _layout_from_text(text, canvas_w, canvas_h):
             text_value = "\n".join(str(part) for part in text_value if isinstance(part, str))
         elif text_value is None:
             text_value = ""
-        palette = item.get("palette") or item.get("color_palette") or []
         boxes.append({
             "type": box_type,
             "x": x, "y": y, "w": w, "h": h,
             "text": str(text_value or ""),
             "desc": str(item.get("caption") or item.get("desc") or ""),
-            "palette": [str(color).upper() for color in palette if isinstance(color, str) and color.strip()][:5],
+            "palette": _read_palette(item),
             "hidden": bool(item.get("hidden")),
         })
     if not boxes:
         return None
     boxes.reverse()
-    caption = ""
-    summary = data.get("summary")
-    if isinstance(summary, dict):
-        caption = str(summary.get("caption") or "").strip()
-    if not caption:
-        caption = str(data.get("caption") or "").strip()
-    return caption, boxes
+    return caption, boxes, summary_palette
 
 
 def _format_layout_json(value, indent=0):
@@ -735,22 +757,14 @@ def _format_layout_json(value, indent=0):
     return json.dumps(value, ensure_ascii=False)
 
 
-def _pretty_layout_text(text):
-    """一段文本里如果夹着布局 JSON，就把那一段重排成缩进格式；不是 JSON 就原样返回。"""
-    raw = str(text or "")
-    start, end = raw.find("{"), raw.rfind("}")
-    if start < 0 or end <= start:
-        return raw
-    try:
-        data = json.loads(raw[start:end + 1])
-    except Exception:
-        return raw
-    if not isinstance(data, dict) or "items" not in data or "summary" not in data:
-        return raw
-    return raw[:start] + _format_layout_json(data) + raw[end + 1:]
+def _layout_summary(caption, palette):
+    summary = {"caption": (caption or "").strip()}
+    if palette:
+        summary["palette"] = palette
+    return summary
 
 
-def _compile_layout(prompt, elements, boxes, width, height):
+def _compile_layout(prompt, elements, boxes, width, height, summary_palette=None):
     """编译布局提示词：优先调用官方 MOSSImageLayoutPrompt.execute。"""
     prompt = prompt or ""
     if not elements:
@@ -771,13 +785,22 @@ def _compile_layout(prompt, elements, boxes, width, height):
         )
         args = getattr(out, "args", None)
         if args:
-            return _pretty_layout_text(args[0])
+            # 官方节点没有整图色板参数。在输出的 JSON 中补上它；若旧版丢了
+            # 某个框的色板或截断了颜色，则退回同坐标规则的本地编译。
+            layout = json.loads(args[0])
+            items = layout["items"]
+            if len(items) == len(elements) and all(
+                item.get("palette") == element.get("color_palette")
+                for item, element in zip(items, elements)
+            ):
+                layout["summary"] = _layout_summary(prompt, summary_palette)
+                return _format_layout_json(layout)
     except Exception:
         pass
-    return _compile_layout_local(prompt, elements, boxes, width, height)
+    return _compile_layout_local(prompt, elements, boxes, width, height, summary_palette)
 
 
-def _compile_layout_local(prompt, elements, boxes, width, height):
+def _compile_layout_local(prompt, elements, boxes, width, height, summary_palette=None):
     characters = {i + 1 for i, box in enumerate(boxes) if box["type"] == "角色框"}
     items = []
     for index, element in enumerate(elements):
@@ -802,15 +825,15 @@ def _compile_layout_local(prompt, elements, boxes, width, height):
     if not items:
         return prompt
     layout = {
-        "summary": {"caption": prompt.strip()},
+        "summary": _layout_summary(prompt, summary_palette),
         "items": items,
         "bbox_coord_space": "abs_centralized",
         "bbox_format": "yxyx",
     }
-    return _pretty_layout_text(json.dumps(layout, ensure_ascii=False, separators=(",", ":")))
+    return _format_layout_json(layout)
 
 
-def _layout_draft(caption, regions, width, height):
+def _layout_draft(caption, regions, width, height, summary_palette=None):
     """未编译的草稿 JSON：和官方草稿格式一致（画布左上角原点、y 向下、`xyxy`），缩进排版方便人读。"""
     items = []
     for region in regions:
@@ -829,9 +852,8 @@ def _layout_draft(caption, regions, width, height):
         item["bbox"] = [
             int(round(x)), int(round(y)), int(round(x + w)), int(round(y + h)),
         ]
-        palette = [c.upper() for c in (region.get("palette") or []) if isinstance(c, str) and c][:5]
-        if palette:
-            item["palette"] = palette
+        if region.get("palette"):
+            item["palette"] = region["palette"]
         items.append(item)
 
     draft = {
@@ -839,17 +861,10 @@ def _layout_draft(caption, regions, width, height):
         "height": int(height),
         "bbox_coord_space": "abs",
         "bbox_format": "xyxy",
-        "summary": {"caption": (caption or "").strip()},
+        "summary": _layout_summary(caption, summary_palette),
         "items": items,
     }
-    text = json.dumps(draft, ensure_ascii=False, indent=2)
-    # json 默认会把 [1,2,3,4] / ["#a","#b"] 拆成很多行，读起来反而乱；把这类扁平数组压回一行
-    flat = r'(?:"(?:[^"\\]|\\.)*"|[-+\d.eE]+)'
-    return re.sub(
-        r"\[\s*(" + flat + r"(?:\s*,\s*" + flat + r")*)\s*\]",
-        lambda match: "[" + ", ".join(part.strip() for part in match.group(1).split(",")) + "]",
-        text,
-    )
+    return _format_layout_json(draft)
 
 
 # ---------------------------------------------------------------------------
@@ -862,6 +877,10 @@ def _preview(regions, width, height, background=None):
         item = dict(region)
         item["type"] = "text" if region.get("type") == "text" else "obj"
         render_regions.append(item)
+
+    # 官方预览的色带只画前五色。长色板使用本地绘制，预览不漏色。
+    if any(len(region.get("palette") or []) > 5 for region in render_regions):
+        return _preview_local(render_regions, width, height, background)
 
     try:
         from comfy_extras import nodes_bounding_boxes as official
@@ -1097,7 +1116,7 @@ class MOSS_YXBOX:
         bg_arrays = [_bg_array(image) for image in inputs]
         # 「导入原图」接口进来的图也参与出图合成：列表里那一行标着「原图」
         source_array = _bg_array(导入原图)
-        boxes, bg_entries, data_w, data_h, prefix_text, suffix_text = _parse_canvas(画布数据)
+        boxes, bg_entries, data_w, data_h, prefix_text, suffix_text, summary_palette = _parse_canvas(画布数据)
 
         first = next((array for array in bg_arrays if array is not None), None)
         bg_w = int(first.shape[1]) if first is not None else 0
@@ -1118,15 +1137,10 @@ class MOSS_YXBOX:
         # 「后导入的那一个接口」真正生效的地方都是画布，`布局提示词` 与 `草稿JSON`
         # 两个输出必须说的是同一张画布，不能一个认画布、一个认接口里的旧文本。
         # 只有画布还完全空着（新节点、上游刚接上还没来得及实时导入）才用这段文本。
-        socket_layout = _layout_from_text(布局提示词输入, width, height)
-        if socket_layout:
-            socket_caption, socket_boxes = socket_layout
-            # 画布「框和描述都没有」才算空：这时整段文本还没被画布接收，框和描述一起兜底
-            canvas_empty = not boxes and not str(整体描述 or "").strip()
-            if canvas_empty and socket_boxes:
-                boxes = socket_boxes
-            if canvas_empty and socket_caption:
-                整体描述 = socket_caption
+        if not boxes and not summary_palette and not str(整体描述 or "").strip():
+            socket_layout = _layout_from_text(布局提示词输入, width, height)
+            if socket_layout:
+                整体描述, boxes, summary_palette = socket_layout
 
         # 列表里点「眼睛」隐藏的框：不画进预览、不参与布局提示词编译
         visible_boxes = [box for box in boxes if not box.get("hidden")]
@@ -1139,7 +1153,7 @@ class MOSS_YXBOX:
         emit_boxes = list(reversed(visible_boxes))
         regions = _boxes_to_regions(emit_boxes, width, height)
         elements = _build_elements(regions) if regions else []
-        layout_prompt = _compile_layout(整体描述, elements, emit_boxes, width, height)
+        layout_prompt = _compile_layout(整体描述, elements, emit_boxes, width, height, summary_palette)
         # 前置 / 后置提示词：布局 JSON 区间之外的文字，原样拼在前后（空段跳过）
         if prefix_text:
             layout_prompt = prefix_text + "\n" + layout_prompt
@@ -1157,10 +1171,10 @@ class MOSS_YXBOX:
             # 每一项对应一个背景图输入；没有接图的位置是空数组
             ui["background_images"] = saved
 
-        # 草稿 JSON：不编译，保留画布宽高与第一象限（左下角原点）像素坐标。
+        # 草稿 JSON：不编译，保留画布宽高、左上角原点像素坐标和整图色板。
         # 前置 / 后置提示词照样拼在前后：它和 `布局提示词` 一样是「一整段提示词」，
         # 只是中间的布局换成了没编译的草稿格式，不能把画布上正显示的前后缀漏掉。
-        draft_prompt = _layout_draft(整体描述, regions, width, height)
+        draft_prompt = _layout_draft(整体描述, regions, width, height, summary_palette)
         if prefix_text:
             draft_prompt = prefix_text + "\n" + draft_prompt
         if suffix_text:

@@ -1,4 +1,5 @@
 import { app } from "../../../scripts/app.js";
+import { normalizePalette, openPaletteEditor } from "./yx_palette.js";
 
 const NODE_ID = "MOSS_YXBOX";
 
@@ -45,7 +46,8 @@ const bgSlotIndex = (name) => {
 };
 
 // 每个参数一个锁：锁上以后，画布上和列表里都不能再改
-const FIELDS = ["type", "text", "desc", "w", "h", "color", "x", "y", "num"];
+const BOX_FIELDS = ["type", "text", "desc", "w", "h", "color", "palette", "x", "y"];
+const FIELDS = [...BOX_FIELDS, "num"];
 // 「导入原图」进来的那张图也住在背景图区，但它是独立身份：
 // 不占「背景图N」输入口（伪槽位），不参与 B 编号，尺寸来源里单独有一项。
 const SOURCE_KIND = "source";
@@ -220,9 +222,9 @@ const CSS = `
   grid-template-columns:__BG_COLUMNS__;}
 .yx-row.yx-header{font-size:11px;color:#9a9ca6;padding:3px 4px;border:1px solid transparent;
   position:sticky;top:0;z-index:3;background:#15161d;}
-/* 绘框区没有「重置 / 画布」两列（那是背景图专属），所以它自己的列宽表少两列；
+/* 绘框区用独立列宽表：「重置 / 画布」只在背景图区，调色板只在绘框区；
    顺序：拖拽 整体锁 勾选 编号 | 锁类型 类型 | 锁文字 文字 | 锁描述 描述 |
-   锁宽 宽 锁高 高 锁颜色 颜色 锁x x 锁y y 显示 删除（共 22 列） */
+   锁宽 宽 锁高 高 锁框色 框色 锁调色板 调色板 锁x x 锁y y 显示 删除（共 24 列） */
 .yx-row.yx-box-grid{grid-template-columns:__BOX_COLUMNS__;}
 /* 竖分隔线：数据行里是一条 1px 的实心小列，表头里是同宽的透明占位（保证列位对齐） */
 .yx-sep{align-self:stretch;width:1px;background:rgba(255,255,255,.18);border-radius:1px;}
@@ -232,7 +234,13 @@ const CSS = `
 /* 背景图区、绘框区各自一个滚动容器，各自吸顶表头 */
 .yx-list{display:flex;flex-direction:column;gap:3px;}
 .yx-scroll-bg{border-radius:5px;}
-.yx-scroll-box{border-radius:5px;}
+.yx-scroll-box{border-radius:5px;container-type:inline-size;}
+/* 窄节点缩小列间空隙而不是挤掉文字/描述；极窄时表头和列表一起横向滚动。 */
+@container (max-width:1030px){
+  .yx-scroll-box .yx-row.yx-box-grid{column-gap:2px;}
+  .yx-scroll-box .yx-box-grid > .yx-lock{margin-right:-1px;}
+  .yx-scroll-box .yx-header,.yx-scroll-box .yx-rows{min-width:904px;}
+}
 .yx-group-note{font-size:11px;opacity:.72;white-space:nowrap;}
 .yx-row.yx-header span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;}
 /* 表头里的「反选」按钮：贴在「选中」列左边（那一带在表头里本来就空着），
@@ -304,6 +312,24 @@ const CSS = `
   min-height:84px;font-family:inherit;}
 .yx-big[disabled]{opacity:.45;}
 .yx-color{width:100%;height:20px;padding:0;border:1px solid #2a2c37;background:#12131a;border-radius:4px;cursor:pointer;}
+.yx-pal-head,.yx-pal-tools{display:flex;align-items:center;gap:8px;min-width:0;}
+.yx-pal-head{height:22px;}
+.yx-pal-head .yx-prose-label{margin-right:auto;}
+.yx-pal-hint{font-size:11px;color:#e3b978;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;}
+.yx-pal-tools{flex:none;padding:6px 12px;border-bottom:1px solid #2b3444;background:#141a24;}
+.yx-pal-tools .yx-pal-hint{flex:1;}
+button.yx-pal-btn{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:5px;
+  height:22px;margin:0;padding:0 7px;min-width:0;border-radius:5px;border:1px solid #40567a;background:#202d42;
+  color:#c6ddff;font:500 11px/1.2 system-ui,sans-serif;cursor:pointer;white-space:nowrap;}
+button.yx-pal-btn:not(:disabled):is(:hover,:focus-visible){color:#fff;background:#2a4165;border-color:#82afff;}
+button.yx-pal-btn:disabled{cursor:not-allowed;opacity:.52;}
+button.yx-pal-btn[hidden]{display:none;}
+button.yx-pal-btn.yx-pal-row{width:100%;gap:4px;padding:0 4px;overflow:hidden;font-variant-numeric:tabular-nums;}
+.yx-pal-strip{display:flex;flex:0 1 54px;min-width:14px;height:12px;border-radius:3px;overflow:hidden;box-shadow:0 0 0 1px #ffffff32;}
+.yx-pal-strip > span{flex:1;}
+.yx-pal-btn:not(.yx-pal-row) .yx-pal-strip{width:54px;flex:none;}
+.yx-pal-btn > span:empty{display:none;}
+.yx-pal-tools .yx-pal-btn{height:25px;font-size:12px;}
 .yx-icon{background:transparent;border:none;color:#8d90a0;cursor:pointer;font-size:12px;padding:0;
   line-height:20px;text-align:center;}
 .yx-icon:hover{color:#fff;}
@@ -505,12 +531,18 @@ function css3(value) {
 function itemColor(item) {
   if (!item) return TYPE_COLOR[TYPE_OBJ];
   if (item.isBg) return BG_COLOR;
-  const palette = Array.isArray(item.palette) ? item.palette : [];
-  for (const color of palette) {
-    const fixed = css3(color);
-    if (fixed) return fixed;
-  }
-  return TYPE_COLOR[item.type] || TYPE_COLOR[TYPE_OBJ];
+  return css3(item.displayColor) || TYPE_COLOR[item.type] || TYPE_COLOR[TYPE_OBJ];
+}
+
+function readSummaryPalette(data) {
+  return normalizePalette(data?.summaryPalette ?? data?.summary?.palette ?? data?.summary?.color_palette);
+}
+
+// 只有旧工作流/预设用首色画框。显式的空字符串表示「跟随类型」，不能再次迁移。
+function readBoxColors(item, legacyCanvas = false) {
+  const palette = normalizePalette(item.palette ?? item.color_palette);
+  const displayColor = legacyCanvas && !("displayColor" in item) ? palette[0] : css3(item.displayColor);
+  return { palette, displayColor: displayColor?.toUpperCase() || "" };
 }
 
 function rgba(hex, alpha) {
@@ -616,6 +648,7 @@ function newBox(type, x, y, w = GRID * 8, h = GRID * 5) {
     x, y, w, h,
     text: "",
     desc: "",
+    displayColor: "",
     palette: [],
     hidden: false,
     lock: emptyLocks(),
@@ -996,13 +1029,14 @@ function setup(node) {
   function proseTotalHeight() {
     const side = clamp(Math.round(state.prefixH || 48), 40, 1200)
       + clamp(Math.round(state.suffixH || 48), 40, 1200);
-    return proseHeight() + side + 2 * (16 + 4) + 2 * 6;
+    return proseHeight() + side + 2 * (16 + 4) + 2 * 6 + 6; // 整体描述标题含 22px 调色板按钮
   }
 
   const S = {
     width: clampSize(wWidth?.value ?? 1536),
     height: clampSize(wHeight?.value ?? 1536),
     boxes: [],
+    summaryPalette: [],
     bgs: [],          // 按列表顺序（越靠前越上层），每项带 slot = 对应哪个背景图输入口
     selected: new Set(),
     drag: null,
@@ -1019,8 +1053,9 @@ function setup(node) {
   const BG_COLS = ["12px", "14px", "26px", "64px", "12px", "minmax(56px,.7fr)", "12px", "minmax(0,2fr)",
     "14px", "minmax(62px,.5fr)", "14px", "minmax(62px,.5fr)", "14px", "54px", "14px", "minmax(62px,.5fr)",
     "14px", "minmax(62px,.5fr)", "24px", "32px", "50px", "24px"];
-  const BOX_COLS = ["12px", "14px", "26px", "64px", "12px", "minmax(56px,.7fr)", "12px", "minmax(0,1.1fr)",
+  const BOX_COLS = ["12px", "14px", "26px", "64px", "12px", "minmax(62px,.7fr)", "12px", "minmax(0,1.1fr)",
     "12px", "minmax(0,1.3fr)", "14px", "minmax(62px,.5fr)", "14px", "minmax(62px,.5fr)", "14px", "28px",
+    "14px", "74px",
     "14px", "minmax(62px,.5fr)", "14px", "minmax(62px,.5fr)", "24px", "24px"];
   // 列表整行完整显示所需的最小宽度：固定列宽 + 竖线(1px) + 列间距(4px) + 行内左右 padding(8px)
   const colPx = (col) => {
@@ -1039,7 +1074,7 @@ function setup(node) {
 
   // 这些列前面要竖线：整体锁 / 选中 / 编号 / 每把锁 / 显示 / 重置 / 画布 / 删除
   const BG_SEP = new Set([1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 19, 20, 21]);
-  const BOX_SEP = new Set([1, 2, 3, 4, 7, 9, 11, 13, 15, 17, 19, 21]);
+  const BOX_SEP = new Set([1, 2, 3, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 23]);
   const columnsOf = (cols, seps) => cols
     .flatMap((col, index) => (seps.has(index) ? ["1px", col] : [col]))
     .join(" ");
@@ -1076,7 +1111,11 @@ function setup(node) {
   const proseArea = el("textarea", "yx-prose-area");
   proseArea.placeholder = "一句话描述整张画面：主体 / 风格 / 光线 / 氛围";
   proseArea.spellcheck = false;
-  proseBox.appendChild(proseLabel);
+  const proseHead = el("div", "yx-pal-head");
+  const summaryButton = makePaletteButton("yx-pal-summary", () => null);
+  const summaryHint = el("span", "yx-pal-hint");
+  proseHead.append(proseLabel, summaryHint, summaryButton);
+  proseBox.appendChild(proseHead);
   proseBox.appendChild(proseArea);
   root.appendChild(proseBox);
   // 原生「整体描述」控件完全隐藏，只留作存值与序列化（老工作流里的文字照常读出来）
@@ -1592,7 +1631,7 @@ function setup(node) {
     "压暗%", "", "x", "", "y", "显示", "重置", "作画布", "删除"];
   // 绘框区少「重置 / 画布」两列，其余与背景图区一致（每个字段前面那一格就是它的锁）
   const BOX_LABELS = ["", "", "选中", "编号", "", "类型", "", "文字", "", "描述", "", "宽", "",
-    "高", "", "颜色", "", "x", "", "y", "显示", "删除"];
+    "高", "", "框色", "", "调色板", "", "x", "", "y", "显示", "删除"];
   const HEAD_HINT = {
     选中: "勾上＝选中这一行（可多选）",
     编号: "只是图层名字，不影响上下叠放（层序只看列表上下顺序）。重排时列表最下面是 01、越往上号越大；点表头右边「重命名」（点两次确认），双击数字可以手改",
@@ -1601,7 +1640,8 @@ function setup(node) {
     描述: "给模型看的这段画面的描述",
     宽: "宽度，单位像素",
     高: "高度，单位像素",
-    颜色: "主色，只有绘制框有，背景图没有",
+    框色: "仅改变画布上的框线和填充，不写入提示词",
+    调色板: "点击编辑这个框的提示词配色（palette），不改变框色",
     x: "左下角的 x 坐标，原点在画布左下角",
     y: "左下角的 y 坐标，原点在画布左下角",
     显示: "眼睛：显示 / 隐藏这一行",
@@ -1615,7 +1655,7 @@ function setup(node) {
     const label = BOX_LABELS[i];
     const span = el("span", null, label);
     if (label && HEAD_HINT[label]) span.title = HEAD_HINT[label];
-    else if (i === 1) span.title = "整体锁：锁上后这一行的类型 / 文字 / 描述 / 宽 / 高 / 颜色 / x / y 都不能改";
+    else if (i === 1) span.title = "整体锁：锁上后这一行的类型 / 文字 / 描述 / 宽 / 高 / 框色 / 调色板 / x / y 都不能改";
     // 「锁」这几个字从表头去掉了，但那一格仍然是锁的列：悬停仍能看到说明
     else if (i > 1 && label === "") span.title = "锁：锁上 / 解开它右边那个参数（图标在每一行的那一格）";
     boxHeadCells.push(span);
@@ -1763,6 +1803,7 @@ function setup(node) {
   };
   const onWheelCapture = (event) => {
     const target = event.target;
+    if (target?.closest?.(".yx-pal-overlay")) return;
     const canClosest = target && typeof target.closest === "function";
     const editable = isEditable(target);
     if (editable) {
@@ -1896,6 +1937,7 @@ function setup(node) {
         h: src.h,
         text: src.text || "",
         desc: src.desc || "",
+        displayColor: src.displayColor || "",
         palette: [...(src.palette || [])],
       };
     }
@@ -1938,6 +1980,7 @@ function setup(node) {
         h: src.h,
         text: src.text,
         desc: src.desc,
+        displayColor: src.displayColor || "",
         palette: [...src.palette],
         hidden: false,
         lock: {},
@@ -2165,7 +2208,7 @@ function setup(node) {
   // 给它一个固定的收口，列表区滚到底时不再是「突然被切断」的样子。
   // 版本号不再写死在 JS 里（发版时最容易忘改）：先显示兜底串，随即向本插件后端
   // 的 /moss_yxbox/version 取「实际安装版本」覆盖它——改 pyproject.toml 后刷新页面即生效。
-  const STATUS_VERSION_FALLBACK = "1.1.1";
+  const STATUS_VERSION_FALLBACK = "1.2.0";
   const statusBar = el("div", "yx-statusbar");
   const sbLeft = el("div", "yx-sb-group");
   const sbRight = el("div", "yx-sb-group");
@@ -2265,12 +2308,142 @@ function setup(node) {
   const selectedBoxes = () => [...S.selected].filter((item) => item && !item.isBg);
   const selectedBgs = () => [...S.selected].filter((item) => item && item.isBg);
 
+  // null 指整体。两层预览都不直接改画布数据，拖框、自动保存等触发的 commit 不会带走草稿。
+  function visiblePalette(target) {
+    if (state.palettePreview && state.palettePreview.target === target) return state.palettePreview.colors;
+    return state.paletteDrafts?.get(target) ?? (target ? target.palette : S.summaryPalette);
+  }
+
+  function makePaletteButton(cls, getTarget) {
+    const button = el("button", "yx-pal-btn " + cls);
+    button.type = "button";
+    const label = el("span"), strip = el("span", "yx-pal-strip"), count = el("span");
+    const compact = cls === "yx-pal-row";
+    button.append(label, strip, count);
+    button.addEventListener("pointerdown", (event) => event.stopPropagation());
+    button.addEventListener("click", (event) => {
+      event.stopPropagation();
+      editPalette(getTarget());
+    });
+    let previous = null, lastName = "", lastLock = false;
+    button.syncPalette = () => {
+      const target = getTarget();
+      const colors = visiblePalette(target);
+      const name = target ? `${boxLabel(target)} 调色板` : "整体调色板";
+      const locked = !!target?.lock?.palette;
+      if (colors === previous && name === lastName && locked === lastLock) return;
+      previous = colors;
+      lastName = name;
+      lastLock = locked;
+      button.disabled = locked;
+      label.textContent = compact ? "" : name;
+      const n = colors.length;
+      const preview = colors.slice(0, compact ? 4 : 6);
+      strip.replaceChildren(...preview.map((color) => {
+        const swatch = el("span");
+        swatch.style.backgroundColor = color;
+        return swatch;
+      }));
+      count.textContent = !n ? "＋" : compact && n > 4 ? `+${n - 4}` : `${n} 色`;
+      button.title = `${name} · ${n} 色${locked ? "（请先在列表解锁）" : "，点击编辑"}`
+        + (n ? `\n${preview.join("  ")}${n > preview.length ? " …" : ""}` : "")
+        + (target ? "\n写入 items[].palette，不改变框色" : "\n有可见框时写入 summary.palette");
+      button.setAttribute("aria-label", `${name}，${n} 色`);
+    };
+    return button;
+  }
+
+  function syncPaletteTools() {
+    summaryButton.syncPalette();
+    const waiting = visiblePalette(null).length && !S.boxes.some((box) => !box.hidden);
+    const hint = waiting ? "暂无可见框：配色保留，主输出仍为纯文本" : "";
+    if (summaryHint.textContent !== hint) summaryHint.textContent = hint;
+    if (state.editorOpen && editorState.dom) {
+      const { itemPalette, overallPalette, paletteHint } = editorState.dom;
+      itemPalette.hidden = !editorState.active;
+      if (editorState.active) itemPalette.syncPalette();
+      overallPalette.syncPalette();
+      if (paletteHint.textContent !== hint) paletteHint.textContent = hint;
+    }
+  }
+
+  function updatePaletteViews(targets) {
+    syncPaletteTools();
+    for (const box of targets) S.rows.get(box)?.__palette?.syncPalette();
+    paint();
+  }
+
+  function editPalette(target) {
+    if (target && !S.boxes.includes(target)) return;
+    if (target?.lock?.palette) return showToast("这个框的调色板已锁定，请先在绘框区解锁");
+    if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
+    const editing = !!state.editorOpen;
+    const batchTargets = () => target ? [...(editing ? editorState.checked : S.selected)].filter((box) =>
+      box !== target && !box.isBg && !box.lock?.palette && S.boxes.includes(box)) : [];
+    const others = batchTargets();
+    const images = () => S.bgs.filter((bg) => bg?.image).map((bg) => ({
+      label: [bgLabel(bg), bg.desc].filter(Boolean).join(" · "), image: bg.image,
+    }));
+    const finish = () => {
+      state.palettePreview = null;
+      state.cancelPalette = null;
+    };
+    state.cancelPalette = openPaletteEditor({
+      title: (target ? `${boxLabel(target)} ${target.type} · 提示词调色板` : "整体调色板 · Summary")
+        + (editing ? "（编辑库预览）" : ""),
+      colors: [...visiblePalette(target)], images,
+      batchLabel: others.length ? `同时覆盖另 ${others.length} 个已勾选、未锁定框的调色板` : "",
+      validate(batch) {
+        if (target && !S.boxes.includes(target)) return "原来的框已被移除，请先复制配色，再取消并重新选择框。";
+        if (target?.lock?.palette) return "这个框的调色板已锁定，请先解锁。";
+        if (batch) {
+          const now = new Set(batchTargets());
+          if (others.length !== now.size || others.some(box => !now.has(box))) {
+            return "勾选或锁定状态已改变，请恢复原选区，或取消批量覆盖后仅应用到当前框。";
+          }
+        }
+      },
+      onPreview(colors) {
+        state.palettePreview = { target, colors: colors.slice() };
+        updatePaletteViews([target]);
+      },
+      onCancel() {
+        finish();
+        updatePaletteViews([target]);
+      },
+      onApply(values, batch) {
+        finish();
+        const colors = normalizePalette(values);
+        const targets = (batch ? [target, ...others] : [target]).filter((box) =>
+          !box || (S.boxes.includes(box) && !box.lock?.palette));
+        const changed = targets.filter((box) => {
+          const old = visiblePalette(box);
+          return old.length !== colors.length || old.some((value, i) => value !== colors[i]);
+        });
+        if (changed.length && editing === !!state.editorOpen) {
+          if (editing) {
+            editorPushUndo();
+            editorState.lastUndoAt = 0;
+            for (const box of changed) state.paletteDrafts.set(box, colors.slice());
+          } else {
+            for (const box of changed) {
+              if (box) box.palette = colors.slice();
+              else S.summaryPalette = colors.slice();
+            }
+            commit();
+          }
+        }
+        updatePaletteViews(targets);
+      },
+    });
+  }
+
   const applyColorToSelection = (hex) => {
     const fixed = css3(hex) || String(hex).toUpperCase();
     let changed = false;
     for (const box of selectedBoxes()) {
       if (box.lock?.color) continue;
-      box.palette = [fixed.toUpperCase()];
+      box.displayColor = fixed.toUpperCase();
       changed = true;
     }
     if (changed) {
@@ -2296,15 +2469,22 @@ function setup(node) {
     closeMenu();
   };
 
-  const buildMenu = (emptyOnly = false) => {
+  const buildMenu = (emptyOnly = false, pointed = null) => {
     menu.textContent = "";
     const boxes = selectedBoxes();
     const bgs = selectedBgs();
     const head = el("div", "yx-menu-title");
+    // 其它菜单动作仍作用于选区；调色板则明确标出右击的目标，不暗中改变选区。
+    const target = pointed && !pointed.isBg ? pointed : boxes[0];
+    const paletteEntry = () => menuItem(target ? `编辑调色板 · ${boxLabel(target)} ${target.type}` : "编辑整体调色板", () => {
+      closeMenu();
+      editPalette(target || null);
+    });
     if (emptyOnly || !S.selected.size) {
       // 没选中任何对象：给「粘贴」和「打开提示词编辑库」两个入口
       head.textContent = "未选中对象";
       menu.appendChild(head);
+      paletteEntry();
       menuItem(clipboardItem ? `粘贴“${clipboardLabel()}”（Ctrl+V）` : "粘贴（剪贴板是空的）", () => {
         if (pasteClipboard()) closeMenu();
       });
@@ -2323,6 +2503,7 @@ function setup(node) {
       ? (bgs.length ? "背景图" : "绘制框")
       : `已选中 ${S.selected.size} 个对象`;
     menu.appendChild(head);
+    paletteEntry();
     menuItem("打开提示词编辑库", () => {
       closeMenu();
       openPromptEditor();
@@ -2376,7 +2557,7 @@ function setup(node) {
 
     if (boxes.length) {
       menu.appendChild(el("div", "yx-menu-sep", ""));
-      const label = el("div", "yx-menu-label", "自定义颜色");
+      const label = el("div", "yx-menu-label", "修改选中框的显示颜色（不输出）");
       menu.appendChild(label);
       const wrap = el("div", "yx-menu-colors");
       for (const hex of ["#4EA1FF", "#FFD166", "#3DDC97", "#FF6B6B", "#B18CFF", "#FF9F43", "#22CC88", "#FFFFFF"]) {
@@ -2392,7 +2573,7 @@ function setup(node) {
       }
       const pick = el("input", "yx-color-in");
       pick.type = "color";
-      pick.title = "自定义颜色";
+      pick.title = "自定义框色（不写入提示词）";
       pick.value = itemColor(boxes[0]);
       pick.addEventListener("input", () => applyColorToSelection(pick.value));
       wrap.appendChild(pick);
@@ -2458,10 +2639,9 @@ function setup(node) {
     }
     if (state.drawOnly) return; // 只画框模式：右键不弹菜单
     if (state.editing) commitEdit();
-    // 右键不再顺手选中对象：必须先左键选中，右键才作用在已选中的对象上。
-    // 没选中任何东西时，右键只给「粘贴」——位置随便点都行。
+    // 右键不改变选区。调色板可直接编辑指向的框，其它对象操作仍只针对选区。
     const emptyOnly = S.selected.size === 0;
-    buildMenu(emptyOnly);
+    buildMenu(emptyOnly, hitTest(eventPoint(event)));
     const rect = root.getBoundingClientRect();
     const k = viewScale(root);
     menu.style.display = "block";
@@ -2494,6 +2674,7 @@ function setup(node) {
     return tag === "input" || tag === "textarea" || tag === "select" || !!active?.isContentEditable;
   };
   const onNodeKeyDown = (event) => {
+    if (event.target?.closest?.(".yx-pal-overlay")) return;
     if (event.altKey) return;
     if (state.editorOpen) return;   // 编辑库开着：Delete / Ctrl+C 这些留给编辑库自己处理
     if (inTypingField()) return;   // 输入框里：交给浏览器/输入框自己处理
@@ -2861,6 +3042,7 @@ function setup(node) {
       // 布局 JSON 之外的前后提示词（空字符串表示没有）
       prefix: String(state.prefix || ""),
       suffix: String(state.suffix || ""),
+      summaryPalette: S.summaryPalette,
       boxes: S.boxes.map((box) => ({
         no: Number(box.__no) || 0,
         type: box.type,
@@ -2870,6 +3052,7 @@ function setup(node) {
         h: Math.round(box.h),
         text: box.text,
         desc: box.desc,
+        displayColor: box.displayColor || "",
         palette: [...(box.palette || [])],
         hidden: !!box.hidden,
         lock: { ...box.lock },
@@ -2988,6 +3171,7 @@ function setup(node) {
         typeof payload.prefix === "string" ? payload.prefix : "",
         typeof payload.suffix === "string" ? payload.suffix : "",
       );
+      S.summaryPalette = readSummaryPalette(payload);
       S.boxes = (payload.boxes || []).map((box) => ({
         type: box.type,
         x: Number(box.x) || 0,
@@ -2996,7 +3180,7 @@ function setup(node) {
         h: Number(box.h) || 16,
         text: box.text || "",
         desc: box.desc || "",
-        palette: [...(box.palette || [])],
+        ...readBoxColors(box, true),
         hidden: !!box.hidden,
         lock: { ...(box.lock || {}) },
         __no: Number(box.no) || 0,
@@ -3051,6 +3235,8 @@ function setup(node) {
   };
 
   const undoStep = () => {
+    if (state.cancelPalette && !state.cancelPalette.canSwitch()) return false;
+    if (state.editorOpen) { editorUndo(); return true; }
     if (!undoStack.length) return false;
     const snap = undoStack.pop();
     let now = null;
@@ -3070,6 +3256,8 @@ function setup(node) {
   };
 
   const redoStep = () => {
+    if (state.cancelPalette && !state.cancelPalette.canSwitch()) return false;
+    if (state.editorOpen) { editorRedo(); return true; }
     if (!redoStack.length) return false;
     const snap = redoStack.pop();
     let now = null;
@@ -3500,10 +3688,12 @@ function setup(node) {
     hInput.type = "number";
     hInput.step = "1";
 
-    const lockColor = lockButton(box, "color", "颜色");
+    const lockColor = lockButton(box, "color", "框色");
     const color = el("input", "yx-color");
     color.type = "color";
-    color.title = "主色（会写进布局提示词的 palette）";
+    color.title = "仅改变框的显示颜色，不写入提示词";
+    const lockPalette = lockButton(box, "palette", "提示词调色板");
+    const paletteButton = makePaletteButton("yx-pal-row", () => box);
 
     const lockX = lockButton(box, "x", "x 坐标");
     const xInput = el("input", "yx-in");
@@ -3519,14 +3709,14 @@ function setup(node) {
     const eye = el("button", "yx-icon", "👁");
     eye.type = "button";
     eye.title = "隐藏 / 显示这个框（隐藏后不参与提示词编译）";
-    const lockAll = lockAllButton(box, ["type", "text", "desc", "w", "h", "color", "x", "y"], "整体锁");
+    const lockAll = lockAllButton(box, BOX_FIELDS, "整体锁");
     const del = el("button", "yx-icon", "✕");
     del.type = "button";
     del.title = "删除这个框";
 
     // 整体锁放在拖拽手柄右边第二格（和背景图区一致）；列间竖线按 BOX_SEP 的列位插入
     appendCells(line, [drag, lockAll, check, num, lockType, type, lockText, textWrap, lockDesc, descWrap,
-      lockW, wInput, lockH, hInput, lockColor, color, lockX, xInput, lockY, yInput,
+      lockW, wInput, lockH, hInput, lockColor, color, lockPalette, paletteButton, lockX, xInput, lockY, yInput,
       eye, del], BOX_SEP);
     row.appendChild(line);
 
@@ -3559,6 +3749,7 @@ function setup(node) {
       eye.textContent = box.hidden ? "🚫" : "👁";
       type.value = box.type;
       color.value = itemColor(box);
+      paletteButton.syncPalette();
       wInput.value = Math.round(box.w);
       hInput.value = Math.round(box.h);
       xInput.value = Math.round(box.x);
@@ -3672,12 +3863,13 @@ function setup(node) {
 
     color.addEventListener("input", () => {
       if (locked("color")) return;
-      box.palette = [String(color.value).toUpperCase()];
+      box.displayColor = String(color.value).toUpperCase();
       edit();
     });
 
     eye.addEventListener("click", () => {
       box.hidden = !box.hidden;
+      syncPaletteTools();
       syncRow();
       edit();
     });
@@ -3711,6 +3903,7 @@ function setup(node) {
 
     row.__item = box;
     row.__sync = syncRow;
+    row.__palette = paletteButton;
     syncRow();
     return row;
   };
@@ -4134,6 +4327,7 @@ function setup(node) {
   }
 
   function refreshRows() {
+    syncPaletteTools();
   try { if (globalThis.__yxEditorSyncFromNode) globalThis.__yxEditorSyncFromNode(); } catch (_error) { /* 忽略 */ }
     invalidateHeightCache();
     const __yxT0 = __yxNow();
@@ -4264,6 +4458,7 @@ function setup(node) {
   }
 
   const syncRows = () => {
+    syncPaletteTools();
     try { if (globalThis.__yxEditorSyncFromNode) globalThis.__yxEditorSyncFromNode(); } catch (_error) { /* 忽略 */ }
     for (const row of S.rows.values()) row.__sync?.();
     state.syncBar?.();
@@ -5209,14 +5404,16 @@ function setup(node) {
       c.restore();
     }
 
-    // 主色条
-    const palette = Array.isArray(box.palette) ? box.palette.filter((v) => css3(v)) : [];
+    // 色条只读提示词调色板。超过画面像素数时只采样显示，不改变实际色号。
+    const palette = visiblePalette(box);
     if (palette.length) {
-      const bar = w / palette.length;
-      palette.forEach((hex, i) => {
-        c.fillStyle = css3(hex);
-        c.fillRect(x + i * bar, y, Math.ceil(bar), 3);
-      });
+      const segments = Math.min(palette.length, Math.ceil(w));
+      for (let i = 0; i < segments; i++) {
+        const start = Math.round(x + w * i / segments);
+        const end = Math.round(x + w * (i + 1) / segments);
+        c.fillStyle = palette[Math.floor(i * palette.length / segments)];
+        c.fillRect(start, y, end - start, Math.min(4, h));
+      }
     }
 
     if (selected) drawHandles(c, box, g, left, top);
@@ -5275,6 +5472,16 @@ function setup(node) {
     if (insideY && Math.abs(point.x - right) <= tol) return "e";
     return null;
   };
+
+  // 单击色条打开编辑；按住拖动仍按原有的移动/缩放逻辑走，白色手柄始终优先。
+  function onPaletteStrip(box, point, scale) {
+    if (!box || box.isBg || !visiblePalette(box).length || box.lock?.palette) return false;
+    const dy = (point.y - box.y) * scale;
+    if (dy < 0 || dy > Math.min(5, box.h * scale)) return false;
+    if (!S.selected.has(box)) return true;
+    const dx = (point.x - box.x) * scale, w = box.w * scale;
+    return Math.min(dx, w - dx, Math.abs(dx - w / 2)) > HANDLE_SIZE / 2 + 1;
+  }
 
   // ---------------------------------------------------------------- editing
   const beginEdit = (item) => {
@@ -5383,6 +5590,9 @@ function setup(node) {
       return;
     }
 
+    let hit = hitTest(point);
+    const paletteTap = onPaletteStrip(hit, point, g.scale)
+      ? { box: hit, x: event.clientX, y: event.clientY } : null;
     // 1) 手柄：只对「已选中」的对象生效（未选中的对象不参与，避免点到附近就被选中）
     for (const item of itemsInZOrder()) {
       if (item.hidden) continue;
@@ -5390,14 +5600,14 @@ function setup(node) {
       if (!S.selected.has(item)) continue;
       const handle = handleHit(item, point);
       if (handle) {
-        state.drag = { kind: "resize", item, handle, start: point, rect: { ...item } };
+        state.drag = { kind: "resize", item, handle, start: point, rect: { ...item },
+          paletteTap: item === hit ? paletteTap : null };
         capture(event);
         return;
       }
     }
 
     // 2) 命中某个框 / 背景图
-    let hit = hitTest(point);
     if (hit && hit.isBg) {
       if (hit.lockedCanvas) {
         // 已经当画布用的背景图：整块让给画框，不能被选中 / 拖动
@@ -5420,6 +5630,7 @@ function setup(node) {
       const moving = [...S.selected].filter((item) => !item.hidden && !item.lockedCanvas && !item.lockAll);
       state.drag = {
         kind: "move",
+        paletteTap,
         item: hit,
         start: point,
         origin: new Map(moving.map((item) => [item, { x: item.x, y: item.y }])),
@@ -5452,6 +5663,10 @@ function setup(node) {
   const pointerMove = (event) => {
     const drag = state.drag;
     if (!drag) return;
+    if (drag.paletteTap) {
+      if (Math.hypot(event.clientX - drag.paletteTap.x, event.clientY - drag.paletteTap.y) < 4) return;
+      drag.paletteTap = null;
+    }
     const point = eventPoint(event);
     const dx = point.x - drag.start.x;
     const dy = point.y - drag.start.y;
@@ -5604,7 +5819,7 @@ function setup(node) {
     }
   };
 
-  const pointerUp = () => {
+  const pointerUp = (event) => {
     if (state.panDrag) {
       const moved = state.panDrag.moved;
       state.panDrag = null;
@@ -5628,6 +5843,10 @@ function setup(node) {
     const drag = state.drag;
     if (!drag) return;
     state.drag = null;
+    if (drag.paletteTap && event && Math.hypot(event.clientX - drag.paletteTap.x, event.clientY - drag.paletteTap.y) < 4) {
+      editPalette(drag.paletteTap.box);
+      return;
+    }
     if (drag.kind === "create") {
       const box = drag.item;
       if (!drag.created || box.w < MIN_BOX || box.h < MIN_BOX) {
@@ -5726,6 +5945,10 @@ function setup(node) {
       let cursor = "crosshair";
       for (const item of itemsInZOrder()) {
         if (item.hidden) continue;
+        if (point.x >= item.x && point.x <= item.x + item.w && onPaletteStrip(item, point, geo().scale)) {
+          cursor = "pointer";
+          break;
+        }
         if (S.selected.has(item)) {
           const dir = handleHit(item, point);
           if (dir) {
@@ -5863,7 +6086,7 @@ function setup(node) {
 
   const onWheelZoom = (event) => {
     if (event.__yxZoomed) return;
-    if (state.modal) return;
+    if ((state.modal && !state.editorOpen) || event.target?.closest?.(".yx-pal-overlay")) return;
     const target = event.target;
     if (target && target.closest && target.closest(".yx-list,.yx-modal,.yx-editor,.yx-chat-box,.yx-set-box,.yx-tagact-box,.yx-pv-box,textarea,input,select")) return;
     // 粗筛：指针不在这个节点附近就直接放过（此时不需要任何 DOM 测量）
@@ -6603,6 +6826,7 @@ function setup(node) {
   };
   // 把一份 {boxes, bgs} 数据灌进画布（打开工作流 / 载入预设都走这里）
   const restoreCanvas = (data) => {
+    S.summaryPalette = readSummaryPalette(data);
     S.boxes = [];
     S.bgs = [];
     S.selected.clear();
@@ -6620,9 +6844,10 @@ function setup(node) {
         box.h = Math.max(MIN_BOX, Number(item.h) || MIN_BOX);
         box.text = textValue(item.text);
         box.desc = String(item.desc || "");
-        box.palette = Array.isArray(item.palette) ? item.palette.slice(0, 5) : [];
+        Object.assign(box, readBoxColors(item, true));
         box.hidden = !!item.hidden;
         for (const field of FIELDS) box.lock[field] = !!item.lock?.[field];
+        if (item.lock?.palette == null && BOX_FIELDS.every((key) => key === "palette" || box.lock[key])) box.lock.palette = true;
         box.__no = Number(item.no) || 0;
         S.boxes.push(box);
       }
@@ -6822,6 +7047,10 @@ function setup(node) {
 
   const originalRemoved = node.onRemoved;
   node.onRemoved = function () {
+    state.cancelPalette?.();
+    if (state.editorOpen) closePromptEditor(false);
+    editorState.dom?.overlay.remove();
+    window.removeEventListener("keydown", onNodeKeyDown, true);
     stopBackgroundWatch();
     // 撤掉挂在 window 上的「松手结算」监听，避免节点删掉后还留着
     try {
@@ -7005,7 +7234,7 @@ function setup(node) {
           /* 忽略 */
         }
       }
-      if (!state.editorOpen) {
+      if (!state.editorOpen && !state.cancelPalette) {
         try {
           syncLayoutSocket();
         } catch (error) {
@@ -7226,6 +7455,8 @@ function setup(node) {
     if (/"bbox"\s*:\s*\[/.test(text)) return text;
     // ② 画布数据 / 草稿：{"width":…,"height":…,"boxes":[{x,y,w,h,…}]}
     if (/"boxes"\s*:\s*\[\s*\{/.test(text)) return text;
+    if (/"(?:summaryPalette|palette|color_palette)"\s*:\s*\[\s*"/.test(text)
+      && /"(?:summaryPalette|summary)"\s*:/.test(text)) return text;
     // ③ 别的写法：summary.items / elements 里直接带坐标的
     if (/"(?:items|elements)"\s*:\s*\[\s*\{/.test(text)
       && /"(?:bbox|x|y|width|w|height|h)"\s*:/.test(text)) return text;
@@ -7348,7 +7579,7 @@ function setup(node) {
         parsed = null;
       }
       const count = parsed?.boxes?.length || 0;
-      if (!count) return;
+      if (!count && !parsed?.summaryPalette?.length) return;
       const width = Number(parsed?.width) || 0;
       const height = Number(parsed?.height) || 0;
       const size = width >= 8 && height >= 8 ? ` · ${width}×${height}` : "";
@@ -7492,6 +7723,10 @@ function setup(node) {
   // 应用一份候选：先把这张图铺成背景图列表里「原图」那一行（默认叠在最上层）、
   // 画布切到「按导入原图的原始尺寸」（画布＝原图像素、不取整），再导入框/描述
   const applyPngCandidate = async (cand, imageUrl = "") => {
+    if (state.editorOpen || state.cancelPalette) {
+      showToast("请先完成调色板或编辑库操作，再导入原图或切换排版");
+      return false;
+    }
     if (imageUrl) {
       state.pngImageUrl = imageUrl;
       // 原图有一行自己的位置（背景图区里标着「原图」的那行），不占背景图编号
@@ -7901,10 +8136,7 @@ function setup(node) {
         : (box.type === "角色框" ? "character" : "object");
       const item = { label, caption: box.desc || "" };
       if (label === "text") item.text = box.text || "";
-      const palette = (box.palette || [])
-        .filter((color) => typeof color === "string" && color)
-        .slice(0, 5)
-        .map((color) => color.toUpperCase());
+      const palette = normalizePalette(box.palette);
       if (palette.length) item.palette = palette;
       item.bbox = [
         Math.floor((y0 * H) / 1000) - Math.floor(H / 2),
@@ -7914,8 +8146,10 @@ function setup(node) {
       ];
       return item;
     });
+    const summary = { caption: caption.trim() };
+    if (S.summaryPalette.length) summary.palette = S.summaryPalette;
     return composeFinalPrompt(prettyLayoutJson({
-      summary: { caption: caption.trim() },
+      summary,
       items,
       bbox_coord_space: "abs_centralized",
       bbox_format: "yxyx",
@@ -7933,6 +8167,9 @@ function setup(node) {
   };
 
   const openModal = ({ title, hint, value, readonly, buttons }) => {
+    if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
+    // 编辑库和普通对话框共用 state.modal，不能把仍有草稿的编辑库从 DOM 移除。
+    if (state.editorOpen) return showToast("请先在提示词编辑库中应用或取消改动，再导入或导出");
     closeModal();
     const overlay = el("div", "yx-modal");
     const card = el("div", "yx-card");
@@ -8344,17 +8581,16 @@ function setup(node) {
     if (salvaged) {
       console.warn("[MOSS YXBOX] 这段 JSON 解析不了，已按 bbox 兜底提取出框；建议检查引号与括号");
     }
+    const summaryPalette = readSummaryPalette(data);
+    const caption = String(data.summary?.caption ?? data.caption ?? data.high_level_description ?? data.description ?? "");
     if (!Array.isArray(data.items)) {
       // 也认别的写法：summary.items（有些模型把 items 塞在 summary 里）/
       // compositional_deconstruction.elements / elements / boxes
       const alt = data.summary?.items || data.summary?.elements
         || data.compositional_deconstruction?.elements || data.elements || data.boxes;
       if (!Array.isArray(alt)) {
-        const caption = String(
-          data.caption ?? data.summary?.caption ?? data.high_level_description ?? data.description ?? ""
-        ).trim();
-        if (!caption) return { error: "没找到 items 列表，也没找到 caption 描述" };
-        return { kind: "caption", caption, prefix: "", suffix: "" };
+        if (!caption.trim() && !summaryPalette.length) return { error: "没找到 items、整体描述或有效的整体调色板" };
+        return { kind: "caption", caption: caption.trim(), summaryPalette, prefix: split.prefix, suffix: split.suffix };
       }
       data.items = alt;
     }
@@ -8370,6 +8606,11 @@ function setup(node) {
     // 来源尺寸：显式 width/height 优先；没有的话（比如只给 elements 的草稿）按所有 bbox 的最大范围推断
     let srcW = Math.round(Number(data.width) || Number(data.canvas?.width) || 0);
     let srcH = Math.round(Number(data.height) || Number(data.canvas?.height) || 0);
+    // 空草稿也可能有整图色板；不要把一份含错误 bbox 的非空布局当成清空指令。
+    if (!data.items.length && (summaryPalette.length || caption.trim())) {
+      return { kind: "layout", width: srcW || S.width, height: srcH || S.height, boxes: [],
+        caption, summaryPalette, prefix: split.prefix, suffix: split.suffix };
+    }
     if (!srcW || !srcH) {
       let maxX = 0;
       let maxY = 0;
@@ -8456,10 +8697,6 @@ function setup(node) {
       const typeRaw = String(item.type || "").trim().toLowerCase();
       const labelRaw = String(item.label || "").trim().toLowerCase();
       const typeKey = LABEL_TO_TYPE[typeRaw] ? typeRaw : labelRaw;
-      const palette = (Array.isArray(item.palette) ? item.palette
-        : (Array.isArray(item.color_palette) ? item.color_palette : []))
-        .filter((color) => typeof color === "string" && color.trim())
-        .slice(0, 5);
       boxes.push({
         type: LABEL_TO_TYPE[typeKey] || "物体框",
         x: Math.round(x1),
@@ -8468,7 +8705,7 @@ function setup(node) {
         h,
         text: textValue(item.text),
         desc: String(item.caption ?? item.desc ?? ""),
-        palette,
+        ...readBoxColors(item, data.items === data.boxes),
       });
     }
     if (!boxes.length) return { error: "items 里没有可用的框（bbox 缺失或宽高为 0）" };
@@ -8476,9 +8713,7 @@ function setup(node) {
       kind: "layout",
       width: srcW,
       height: srcH,
-      caption: String(
-        data.summary?.caption ?? data.caption ?? data.high_level_description ?? data.description ?? ""
-      ),
+      summaryPalette, caption,
       boxes,
       prefix: split.prefix,
       suffix: split.suffix,
@@ -8507,12 +8742,13 @@ function setup(node) {
     if (wWidth) wWidth.value = clampSize(width);
     if (wHeight) wHeight.value = clampSize(height);
     applyCanvasSize(width, height, false);
-    if (parsed.caption && captionWidget()) {
+    if ((parsed.caption || !boxes.length) && captionWidget()) {
       captionWidget().value = parsed.caption;
     }
     // 前置 / 后置跟这份排版一起换（弹窗整段导入时同样按 JSON 区间切出来的那两段）
     setSideProse(parsed.prefix ?? "", parsed.suffix ?? "");
     applySideHeights();
+    S.summaryPalette = normalizePalette(parsed.summaryPalette);
     // items 是「从背景到前景」，列表越靠上越上层，所以倒过来放
     S.boxes = boxes.reverse().map((box) => ({
       type: box.type,
@@ -8522,6 +8758,7 @@ function setup(node) {
       h: box.h,
       text: box.text,
       desc: box.desc,
+      displayColor: box.displayColor,
       palette: box.palette.slice(),
       hidden: false,
       lock: emptyLocks(),
@@ -8536,8 +8773,9 @@ function setup(node) {
 
   // 纯自然语言（没有 items）= 只要整体描述：把上一次 JSON 带进来的框和选择一起清掉，
   // 否则从「JSON 提示词」换成「普通提示词」时，画布上会残留上一份的框。
-  const clearBoxesForCaption = (caption) => {
-    const changed = S.boxes.length > 0 || S.selected.size > 0;
+  const clearBoxesForCaption = (caption, summaryPalette) => {
+    const changed = S.boxes.length > 0 || S.selected.size > 0 || S.summaryPalette.length || summaryPalette?.length;
+    S.summaryPalette = normalizePalette(summaryPalette);
     if (S.boxes.length) S.boxes = [];
     S.selected.clear();
     const target = captionWidget();
@@ -8569,7 +8807,8 @@ function setup(node) {
               return;
             }
             if (parsed.kind === "caption") {
-              clearBoxesForCaption(parsed.caption);
+              setSideProse(parsed.prefix, parsed.suffix);
+              clearBoxesForCaption(parsed.caption, parsed.summaryPalette);
               close();
               return;
             }
@@ -8774,7 +9013,7 @@ function setup(node) {
       String(item?.name || "") === "画布数据" && typeof item?.value === "string" && item.value.trim());
     if (canvasWidget) {
       const canvasData = jsonSlice(canvasWidget.value);
-      if (canvasData && Array.isArray(canvasData.boxes) && canvasData.boxes.length) {
+      if (Array.isArray(canvasData?.boxes) && (canvasData.boxes.length || readSummaryPalette(canvasData).length)) {
         const captionOfOrigin = (origin?.widgets || []).find((item) =>
           String(item?.name || "") === "整体描述" && typeof item?.value === "string");
         if (captionOfOrigin && captionOfOrigin.value.trim() && !canvasData.caption) {
@@ -8836,8 +9075,8 @@ function setup(node) {
     if (parsed.kind === "caption") {
       // 上游换成普通自然语言提示词：只留整体描述，把上一份 JSON 的框清掉；
       // 前后缀也一并清空，免得留下上一份 JSON 的尾巴
-      setSideProse("", "");
-      clearBoxesForCaption(parsed.caption);
+      setSideProse(parsed.prefix, parsed.suffix);
+      clearBoxesForCaption(parsed.caption, parsed.summaryPalette);
       return true;
     }
     const srcW = Math.max(1, Number(parsed.width) || S.width);
@@ -8855,8 +9094,8 @@ function setup(node) {
       h = Math.max(8, Math.min(h, S.height - y));
       return { ...box, x, y, w, h };
     });
-    if (!boxes.length) return false;
-    if (parsed.caption && captionWidget()) {
+    S.summaryPalette = normalizePalette(parsed.summaryPalette);
+    if ((parsed.caption || !boxes.length) && captionWidget()) {
       captionWidget().value = parsed.caption;
     }
     // items 是「从背景到前景」，列表越靠上越上层，所以倒过来放
@@ -8868,6 +9107,7 @@ function setup(node) {
       h: box.h,
       text: box.text,
       desc: box.desc,
+      displayColor: box.displayColor,
       palette: box.palette.slice(),
       hidden: false,
       lock: emptyLocks(),
@@ -8885,8 +9125,9 @@ function setup(node) {
 
   // 上游文本被清空 → 画布回到「什么都没画」的初始状态（框、选择、描述一起清掉）
   const clearFromSocket = () => {
-    if (!S.boxes.length && !String(captionWidget()?.value ?? "").trim()
+    if (!S.boxes.length && !S.summaryPalette.length && !String(captionWidget()?.value ?? "").trim()
       && !String(state.prefix || "").trim() && !String(state.suffix || "").trim()) return;
+    S.summaryPalette = [];
     S.boxes = [];
     S.selected.clear();
     const target = captionWidget();
@@ -8910,6 +9151,8 @@ function setup(node) {
   // 最近一次读文本时的来源信息（读不到 / 解析不了时用来提示到底卡在哪）
   let lastTextOrigin = { reason: "", label: "", type: "" };
   const syncLayoutSocket = () => {
+    // 连接变化和 executed 事件也会直接调用这里；编辑结束后下一轮自动同步。
+    if (state.editorOpen || state.cancelPalette) return;
     // 先清掉旧工作流留下的重复槽位，保证下面拿到的是真正接着线的那一个
     normalizeLayoutInputs();
     const slot = layoutSlot();
@@ -9182,6 +9425,8 @@ function setup(node) {
 
   // 通用弹窗：内容自己往里塞
   const openDialog = ({ title, hint, build }) => {
+    if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
+    if (state.editorOpen) return showToast("请先在提示词编辑库中应用或取消改动，再操作预设");
     closeModal();
     const overlay = el("div", "yx-modal");
     const card = el("div", "yx-card");
@@ -9215,7 +9460,7 @@ function setup(node) {
     const autoName = nextPresetName(store);
     openDialog({
       title: "保存节点预设",
-      hint: "会保存这个节点的全部参数、画布尺寸、所有框（含文字、描述、颜色、锁）、背景图的位置尺寸与整体描述。"
+      hint: "会保存这个节点的全部参数、画布尺寸、所有框（含文字、描述、框色、调色板、锁）、背景图的位置尺寸、整体描述和整体调色板。"
         + `名称留空就自动命名为 ${autoName}。`,
       build: (card, api) => {
         const row = el("div", "yx-form");
@@ -10148,7 +10393,7 @@ function setup(node) {
     layout();
   };
   // ---------------------------------------------------------------- 提示词编辑库（弹窗）
-  // 只编辑框的「描述」与「文字」；预览只改内存里的框对象，不写「画布数据」——
+  // 编辑框的「描述」「文字」与调色板；调色板预览单独存放，不写「画布数据」——
   // 也就是画布上能立刻看到效果，但节点里存的还是旧内容；
   // 点「应用并关闭」才 commit（只留一步撤销），直接关掉则把原值还原，什么都不留。
   function boxKey(box) {
@@ -12845,11 +13090,12 @@ const editorEditSnapshot = () => {
   const boxes = editorBoxes().map((box) => ({ id: boxKey(box), desc: String(box.desc || ""), text: String(box.text || "") }));
   let tags = "{}";
   try { tags = JSON.stringify(tagOverPayload()); } catch (error) { tags = "{}"; }
-  return { boxes, tags };
+  return { boxes, tags, palettes: new Map(state.paletteDrafts) };
 };
 
 const editorApplySnapshot = (snap) => {
   if (!snap) return;
+  state.paletteDrafts = new Map(snap.palettes);
   const byId = new Map(editorBoxes().map((box) => [boxKey(box), box]));
   for (const item of snap.boxes || []) {
     const box = byId.get(item.id);
@@ -12885,6 +13131,7 @@ const editorPushUndo = () => {
 
 const editorUndo = () => {
   if (!editorState.open) return;
+  if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
   if (!editorState.undo.length) {
     showToast("没有可以撤销的编辑库操作");
     return;
@@ -12898,6 +13145,7 @@ const editorUndo = () => {
 
 const editorRedo = () => {
   if (!editorState.open) return;
+  if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
   if (!editorState.redo.length) {
     showToast("没有可以重做的编辑库操作");
     return;
@@ -13432,6 +13680,13 @@ const buildEditor = () => {
     topWrap.appendChild(mid);
     body.appendChild(topWrap);
 
+    const paletteTools = el("div", "yx-pal-tools");
+    const itemPalette = makePaletteButton("yx-pal-active", () => editorState.active);
+    const overallPalette = makePaletteButton("yx-pal-overall", () => null);
+    const paletteHint = el("span", "yx-pal-hint");
+    paletteTools.append(itemPalette, overallPalette, paletteHint);
+    body.appendChild(paletteTools);
+
     // 下：tag 库（顶部一行＝标题 + 页签 + 预览图开关；搜索 + 单一滚动容器）
     const tagsWrap = el("div", "yx-editor-tags");
     const tagHead = el("div", "yx-editor-taghead");
@@ -13551,6 +13806,7 @@ const buildEditor = () => {
     document.body.appendChild(overlay);
     editorState.dom = {
       overlay, panel, countEl, objList, descField, textField, tagPanel, note, syncCheck,
+      itemPalette, overallPalette, paletteHint,
       lastKey: "desc", areas: { desc: descField.area, text: textField.area }, tagLib,
     };
     return editorState.dom;
@@ -13567,6 +13823,7 @@ const buildEditor = () => {
   const editorLoadActive = () => {
     const dom = editorState.dom;
     if (!dom) return;
+    syncPaletteTools();
     const box = editorState.active;
     if (!box) {
       dom.descField.area.value = "";
@@ -13704,7 +13961,7 @@ const editorSyncToNode = () => {
     dom.objList.textContent = "";
     const boxes = editorBoxes();
     if (!boxes.length) {
-      dom.objList.appendChild(el("div", "yx-editor-empty", "这个节点还没有框：先在画布上拉一个框再来。"));
+      dom.objList.appendChild(el("div", "yx-editor-empty", "还没有框，可以先编辑下方的整体调色板。"));
       return;
     }
     for (const box of boxes) {
@@ -13823,18 +14080,16 @@ const editorSyncToNode = () => {
       editorState.dom?.panel.classList.add("yx-editor-flash");
       return;
     }
+    if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
     const boxes = editorBoxes();
-    if (!boxes.length) {
-      showToast("还没有框可以编辑：先在画布上拉一个框");
-      return;
-    }
     const dom = buildEditor();
+    state.paletteDrafts = new Map();
     editorState.snap = boxes.map((box) => ({ box, desc: box.desc, text: box.text }));
     // 默认：节点上选中的框进编辑库；没选中就勾第一个（用户要求：不要一上来全勾）
     const picked = [];
     for (const box of S.selected) if (boxes.includes(box)) picked.push(box);
-    editorState.checked = new Set(picked.length ? picked : [boxes[0]]);
-    editorState.active = picked[0] || boxes[0];
+    editorState.checked = new Set(picked.length ? picked : boxes.slice(0, 1));
+    editorState.active = picked[0] || boxes[0] || null;
     editorState.syncAll = false;
     editorState.syncing = false;
     editorState.undo.length = 0;
@@ -13857,24 +14112,42 @@ const editorSyncToNode = () => {
   };
 
   const closePromptEditor = (apply) => {
+    if (!editorState.open) return;
+    if (apply && state.cancelPalette && !state.cancelPalette.canSwitch()) return;
     editorState.undo.length = 0;
     editorState.redo.length = 0;
-    if (!editorState.open) return;
     if (editorState.timer) {
       clearTimeout(editorState.timer);
       editorState.timer = 0;
     }
-    let changed = 0;
+    state.cancelPalette?.();
+    const changedBoxes = new Set();
     for (const item of editorState.snap || []) {
       if (String(item.box.desc || "") !== String(item.desc || "")
         || String(item.box.text || "") !== String(item.text || "")) {
-        changed += 1;
+        changedBoxes.add(item.box);
       }
     }
+    let summaryChanged = false;
+    const drafts = state.paletteDrafts;
+    state.paletteDrafts = null;
+    for (const [box, colors] of drafts) {
+      if (box && !S.boxes.includes(box)) continue;
+      const old = visiblePalette(box);
+      if (old.length === colors.length && old.every((c, i) => c === colors[i])) continue;
+      if (box) {
+        changedBoxes.add(box);
+        if (apply) box.palette = colors;
+      } else {
+        summaryChanged = true;
+        if (apply) S.summaryPalette = colors;
+      }
+    }
+    const changed = changedBoxes.size || summaryChanged;
     if (apply) {
       if (changed) {
         commit(); // 只记一步撤销（快照 key 变了才会入栈）
-        showToast(`已应用：${changed} 个框的提示词已更新`);
+        showToast("已应用：" + [changedBoxes.size ? `${changedBoxes.size} 个框` : "", summaryChanged ? "整体调色板" : ""].filter(Boolean).join("、"));
       } else {
         showToast("没有改动，不需要应用");
       }
@@ -13882,10 +14155,6 @@ const editorSyncToNode = () => {
       for (const item of editorState.snap || []) {
         item.box.desc = item.desc;
         item.box.text = item.text;
-      }
-      if (changed) {
-        try { refreshRows(); } catch (_error) { /* 忽略 */ }
-        try { paint(); } catch (_error) { /* 忽略 */ }
       }
     }
     editorState.open = false;
@@ -13895,6 +14164,8 @@ const editorSyncToNode = () => {
     editorState.checked = new Set();
     editorState.active = null;
     if (editorState.dom) editorState.dom.overlay.style.display = "none";
+    syncRows();
+    paint();
   };
 
   state.root = root;
