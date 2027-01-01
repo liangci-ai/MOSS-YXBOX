@@ -6,7 +6,9 @@
 [![Stars](https://img.shields.io/github/stars/liangci-ai/MOSS-YXBOX?color=ffd43b)](https://github.com/liangci-ai/MOSS-YXBOX/stargazers)
 [![Issues](https://img.shields.io/github/issues/liangci-ai/MOSS-YXBOX)](https://github.com/liangci-ai/MOSS-YXBOX/issues)
 
-![MOSS YXBOX 控图排版](docs/preview.png)
+![MOSS YXBOX 画布特写：海岸海报上的角色框、物体框、文字框和独立调色板](docs/preview.png)
+
+[查看完整工作流和接线示例](#工作流示例)
 
 > **版本说明**：`main` 分支始终是**最新可用版**（= 最近一次 Release + 之后陆续的小修），小修复不会为此单独发版本号；GitHub 上的 tag / Release 是**里程碑快照**。想拿到最新修复，把节点更新到 `main` 即可（ComfyUI Manager 会提示）。节点底部状态栏显示的版本号取自插件目录里 `pyproject.toml` 的 `version`，也就是你**当前实际装着的版本**——换了版本刷新页面就会跟着变，不需要改任何代码。
 
@@ -49,7 +51,8 @@ MOSS_YXBOX/
 ├── README.md
 ├── LICENSE
 ├── docs/
-│   ├── preview.png     # README 顶部那张截图（节点本体）
+│   ├── preview.png     # 画布特写（项目页顶部）
+│   ├── workflow.png    # 完整工作流和接线示例
 │   └── editor.png      # 提示词编辑库截图
 └── web/
     ├── moss_yxbox.js
@@ -76,6 +79,14 @@ git clone https://github.com/liangci-ai/MOSS-YXBOX.git
 ---
 
 ## 二、界面从上到下
+
+### 工作流示例
+
+以顶部的海岸海报为例：左侧把原图接到「导入原图」，把排版草稿 JSON 接到「布局提示词输入」。在中间的画布上调整框的位置、描述和配色，运行后就能在右侧对照带框的「预览图」和编译好的「布局提示词」。
+
+![MOSS YXBOX 完整工作流：左侧输入原图和排版草稿，中间编辑画布，右侧查看预览图和布局提示词](docs/workflow.png)
+
+### 界面分区
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
