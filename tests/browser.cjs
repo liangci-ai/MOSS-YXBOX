@@ -56,6 +56,8 @@ class LiteNode {
 }
 window.LiteGraph = { vueNodesMode: false, LGraphNode: LiteNode };
 export async function mount() {
+  window.originalRect = Element.prototype.getBoundingClientRect;
+  window.originalHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight').get;
   await app.extension.beforeRegisterNodeDef(LiteNode, { name: 'MOSS_YXBOX' });
   window.node = new LiteNode();
   window.node.onNodeCreated();
@@ -267,5 +269,190 @@ if (require.main === module) {
     assert.equal(await evaluate('state.multi'), false);
     await click(x, y);
     assert.equal(await evaluate('state.multi'), true);
-  }).then(() => console.log('PASS: MOSS_YXBOX setup + real click')).catch(error => { console.error(error); process.exitCode = 1; });
+    // A layout import must update both the native value and the visible textarea,
+    // even if a workflow tab was detached for a frame or a widget was replaced.
+    await evaluate(`
+      const n = new LiteGraph.LGraphNode(); n.id = 98;
+      n.widgets[0].name = '画面描述';
+      n.onNodeCreated();
+      const s = n.__yxbox, p = s.layoutProbe;
+      const frames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const caption = 'A long description. '.repeat(100) + 'End.';
+      const palette = ['#123456','#ABCDEF'];
+      const layout = text => JSON.stringify({summary:{canvas:'single',caption:text,palette},
+        items:[{label:'object',caption:'Shelf',bbox:[-128,-64,128,64]}],
+        bbox_coord_space:'abs_centralized',bbox_format:'yxyx'});
+      const check = (expected, step) => {
+        if (p.proseArea.value !== expected || n.widgets[0].value !== expected) throw Error(step + ': caption mismatch');
+        const output = JSON.parse(s.compileLayoutText());
+        if (output.summary.caption !== expected || output.summary.palette.join() !== palette.join()
+            || output.items.length !== 1) throw Error(step + ': export mismatch');
+      };
+      const origin = {id:97, type:'text', widgets:[{name:'text',value:layout('Socket')}]};
+      const getNode = app.graph.getNodeById;
+      try {
+        await frames();
+        s.root.remove(); await frames(); document.querySelector('main').append(s.root);
+        const importText = () => {
+          s.openImport();
+          document.querySelector('.yx-modal textarea').value = layout(caption);
+          document.querySelector('.yx-modal .yx-actions .yx-on').click();
+        };
+        importText(); check(caption, 'legacy manual import');
+        p.proseArea.value = '';
+        importText(); check(caption, 'same caption');
+        n.widgets[0] = {...n.widgets[0], name:'整体描述'};
+        app.graph.links[97] = {origin_id:97,origin_slot:0};
+        app.graph.getNodeById = id => Number(id) === 97 ? origin : getNode.call(app.graph,id);
+        p.inputSlot('布局提示词输入').link = 97;
+        s.syncLayoutSocket(); check('Socket', 'replaced widget');
+        s.undo(); check(caption, 'undo');
+        s.redo(); check('Socket', 'redo');
+        origin.widgets[0].value = layout('Automatic');
+        const end = performance.now() + 2500;
+        while (p.proseArea.value !== 'Automatic' && performance.now() < end) await frames();
+        check('Automatic', 'poll after remount');
+        p.proseArea.value = 'Edited'; p.proseArea.dispatchEvent(new Event('input'));
+        await frames(); check('Edited', 'manual edit');
+        origin.widgets[0].value = ''; s.syncLayoutSocket();
+        if (p.proseArea.value || n.widgets[0].value || s.compileLayoutText()) throw Error('Caption not cleared');
+      } finally {
+        app.graph.getNodeById = getNode; delete app.graph.links[97];
+        n.onRemoved(); s.root.remove();
+      }
+    `);
+    console.log('PASS: caption display, widget replacement, remount, automatic input, undo/redo and export');
+    const lifecycle = await evaluate(`
+      const targets = [window, document];
+      const records = [];
+      const originals = targets.map(target => ({
+        target, add: target.addEventListener, remove: target.removeEventListener,
+      }));
+      for (const {target, add, remove} of originals) {
+        target.addEventListener = function(type, listener, options) {
+          records.push({target, type, listener, capture: typeof options === 'boolean' ? options : !!options?.capture, removed: false});
+          return add.call(this, type, listener, options);
+        };
+        target.removeEventListener = function(type, listener, options) {
+          const capture = typeof options === 'boolean' ? options : !!options?.capture;
+          const record = records.find(r => !r.removed && r.target === target && r.type === type && r.listener === listener && r.capture === capture);
+          if (record) record.removed = true;
+          return remove.call(this, type, listener, options);
+        };
+      }
+      try {
+        const second = new LiteGraph.LGraphNode();
+        second.onNodeCreated();
+        const secondState = second.__yxbox;
+        const input = document.createElement('input');
+        document.body.appendChild(input);
+        let reachedBody = false;
+        input.addEventListener('wheel', () => { reachedBody = true; });
+        input.dispatchEvent(new WheelEvent('wheel', {bubbles: true, cancelable: true}));
+        input.remove();
+        const pending = new Set();
+        const schedule = window.setTimeout, cancel = window.clearTimeout;
+        try {
+          window.setTimeout = (...args) => {
+            const id = schedule(...args);
+            pending.add(id);
+            return id;
+          };
+          window.clearTimeout = id => { pending.delete(id); cancel(id); };
+          second.onConnectionsChange(1, 0, true, null, {name:'导入原图'});
+          if (!pending.size) throw Error('Expected deferred image import');
+          second.onRemoved();
+          if (pending.size) throw Error('Pending connection callback after removal');
+        } finally {
+          window.setTimeout = schedule;
+          window.clearTimeout = cancel;
+        }
+        secondState.root.remove();
+        const outstanding = records.filter(r => !r.removed && ['pointerdown', 'pointerup', 'pointercancel', 'keydown', 'wheel'].includes(r.type));
+        return {ready: secondState.ready, disposed: secondState.disposed, reachedBody,
+          outstanding: outstanding.map(r => r.type), firstAlive: state.root.isConnected && !state.disposed,
+          spans: globalThis.__yxSpans?.length};
+      } finally {
+        for (const {target, add, remove} of originals) {
+          target.addEventListener = add;
+          target.removeEventListener = remove;
+        }
+      }
+    `);
+    assert.deepEqual(lifecycle, {ready: true, disposed: true, reachedBody: true, outstanding: [], firstAlive: true, spans: 1});
+    // Control decode order without timing the network. A canvas is also a valid drawImage source.
+    const race = await evaluate(`
+      const nativeImage = window.Image, nativeFetch = window.fetch, getNode = app.graph.getNodeById;
+      const queued = new Map(), upstream = {widgets:[{name:'image', value:'old.png'}]};
+      const source = node.inputs.find(slot => slot.name === '导入原图');
+      const slotIndex = node.inputs.indexOf(source);
+      const tick = () => new Promise(r => setTimeout(r, 0));
+      const waitFor = async name => {
+        const end = performance.now() + 2500;
+        while (!queued.has(name) && performance.now() < end) await tick();
+        if (!queued.has(name)) throw Error('Missing decode: ' + name + ' / ' + [...queued.keys()].join(','));
+        return queued.get(name);
+      };
+      const connect = on => {
+        source.link = on ? 73 : null;
+        node.onConnectionsChange(1, slotIndex, on, null, source);
+      };
+      try {
+        window.Image = function () {
+          const image = document.createElement('canvas');
+          Object.defineProperty(image, 'src', {set(url) {
+            const name = new URL(url, location.href).searchParams.get('filename');
+            queued.set(name, async width => {
+              image.width = width; image.height = 64;
+              image.onload();
+              await tick();
+            });
+          }});
+          return image;
+        };
+        window.fetch = (url, opts) => String(url).includes('/view?')
+          ? Promise.resolve(new Response(new Uint8Array([137,80,78,71,13,10,26,10]))) : nativeFetch(url, opts);
+        app.graph.links[73] = {origin_id:2, origin_slot:0};
+        app.graph.getNodeById = id => Number(id) === 2 ? upstream : getNode.call(app.graph, id);
+        connect(true);
+        const old = await waitFor('old.png');
+        upstream.widgets[0].value = 'new.png';
+        const newer = await waitFor('new.png');
+        await newer(144);
+        const readWidth = () => JSON.parse(state.serialize()).width;
+        const fresh = readWidth();
+        await old(96);
+        const late = readWidth();
+        upstream.widgets[0].value = 'interrupted.png';
+        const interrupted = await waitFor('interrupted.png');
+        connect(false);
+        const unlocked = !state.imageImportBusy;
+        upstream.widgets[0].value = 'reconnected.png';
+        connect(true);
+        const reconnected = await waitFor('reconnected.png');
+        await interrupted(192);
+        const protectedBusy = state.imageImportBusy && readWidth() === fresh;
+        await reconnected(224);
+        const final = readWidth();
+        const output = filename => node.onExecuted({background_images:[[{filename, type:'output', subfolder:''}]]});
+        output('first.png'); output('last.png');
+        await (await waitFor('last.png'))(240);
+        await (await waitFor('first.png'))(128);
+        const latest = JSON.parse(state.serialize()).bgs.some(bg => bg.slot === 0 && bg.url?.includes('last.png'));
+        output('removed.png');
+        const removed = await waitFor('removed.png');
+        node.onRemoved();
+        const snapshot = state.serialize();
+        await removed(320);
+        return {fresh, late, unlocked, protectedBusy, final, latest, stable: state.serialize() === snapshot,
+          released: !globalThis.__yxGeoProbe && !globalThis.__yxPerfTimer && !globalThis.__yxPerfFrame
+            && Element.prototype.getBoundingClientRect === originalRect
+            && Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight').get === originalHeight};
+      } finally {
+        window.Image = nativeImage; window.fetch = nativeFetch;
+        app.graph.getNodeById = getNode; delete app.graph.links[73];
+      }
+    `);
+    assert.deepEqual(race, {fresh:144, late:144, unlocked:true, protectedBusy:true, final:224, latest:true, stable:true, released:true});
+  }).then(() => console.log('PASS: setup, real click, multi-node cleanup, reversed image loads, reconnect and probe release')).catch(error => { console.error(error); process.exitCode = 1; });
 }

@@ -8,6 +8,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+from PIL import Image, ImageDraw
+
 
 spec = importlib.util.spec_from_file_location("yxbox_nodes", Path(__file__).resolve().parents[1] / "nodes.py")
 nodes = importlib.util.module_from_spec(spec)
@@ -108,12 +111,123 @@ class PaletteTests(unittest.TestCase):
             execute.return_value = SimpleNamespace(args=(json.dumps(layout),))
             self.assertEqual(render(canvas, "整图")[0], expected[0])
 
-    def test_cache_ignores_only_display_color_not_prompt_palettes(self):
+    def test_bad_rectangles_do_not_discard_the_valid_neighbor(self):
+        bad = [{**RECT, 'w': 0}, {**RECT, 'h': 'NaN'}, {**RECT, 'x': 'Infinity'}, {**RECT, 'y': 10**30}]
+        self.assertEqual(render({'boxes': bad + [RECT]})[0], render({'boxes': [RECT]})[0])
+        self.assertEqual(render({'boxes': 123, 'prefix': '前', 'suffix': '后'})[0], '前\n后')
+
+    def test_empty_batch_and_invalid_pixels_do_not_mutate_source(self):
+        self.assertIsNone(nodes._bg_array(np.empty((0, 4, 4, 3), dtype=np.float32)))
+        original = np.array([[[[np.nan, -1., 2.]]], [[[1., 1., 1.]]]], dtype=np.float32)
+        snapshot = original.copy()
+        np.testing.assert_array_equal(nodes._bg_array(original), [[[0., 0., 1.]]])
+        np.testing.assert_array_equal(original, snapshot)
+
+    def test_center_crop_and_size_rounding(self):
+        for size in ((4096, 2), (2, 4096)):
+            image = Image.new('RGB', size, 'black')
+            cx, cy = (v // 2 for v in size)
+            image.paste('white', (max(0, cx - 8), max(0, cy - 8), min(size[0], cx + 8), min(size[1], cy + 8)))
+            fitted = nodes._fit_image(image, 64, 64, '裁切')
+            self.assertEqual(fitted.size, (64, 64))
+            self.assertEqual(fitted.getpixel((32, 32)), (255, 255, 255))
+        self.assertEqual(nodes._round_nearest(72, 16), 80)
+        self.assertEqual(nodes._round_nearest(64.5, 0), 65)
+
+    def test_preview_keeps_identity_after_reordering_and_hiding(self):
+        boxes = [
+            {**RECT, 'x': 256, 'no': 107, 'type': '角色框', 'displayColor': '#9d87fa', 'palette': ['#FF1833']},
+            {**RECT, 'x': 0, 'no': 1, 'type': '物体框', 'displayColor': ''},
+            {**RECT, 'x': 192, 'no': 5, 'hidden': True},
+            {**RECT, 'x': 128, 'no': 47, 'type': '文字框', 'displayColor': '#ff6e95', 'palette': COLORS},
+            {**RECT, 'x': 64, 'no': 2, 'type': '角色框', 'displayColor': '', 'palette': ['#FF1833']},
+        ]
+        with patch.object(ImageDraw.ImageDraw, 'text', autospec=True, side_effect=ImageDraw.ImageDraw.text) as draw:
+            result = render({'width': 320, 'height': 64, 'boxes': boxes})
+        # Check the text actually drawn at each location, not just the sequence of numbers.
+        self.assertEqual([(call.args[1][0] // 64, call.args[2]) for call in draw.call_args_list],
+                         [(1, '02'), (2, '47'), (0, '01'), (4, '107')])
+        pixels = (result[1][0].numpy() * 255).round().astype(np.uint8)
+        for x, color in [(0, '#4EA1FF'), (64, '#3DDC97'), (128, '#FF6E95'), (256, '#9D87FA')]:
+            np.testing.assert_array_equal(pixels[36, x], nodes._hex_rgb(color))
+            np.testing.assert_array_equal(pixels[9, x + 3], nodes._hex_rgb(color))
+        np.testing.assert_array_equal(pixels[:, 192:256], np.broadcast_to([24, 24, 27], (64, 64, 3)))
+        for i, color in enumerate(COLORS):
+            np.testing.assert_array_equal(pixels[1, 128 + int((i + .5) * 64 / len(COLORS))], nodes._hex_rgb(color))
+        changed = render({'width': 320, 'height': 64, 'boxes': [{**boxes[0], 'no': 9, 'displayColor': '#000'}, *boxes[1:]]})
+        self.assertFalse(np.array_equal(result[1].numpy(), changed[1].numpy()))
+        for slot in (0, 2, 3, 4, 5, 6):
+            self.assertEqual(result[slot], changed[slot])
+
+    def test_preview_missing_numbers_and_legacy_color_migration(self):
+        # Reserve hidden and explicitly numbered layers before assigning the remaining numbers.
+        data = {'boxes': [{**RECT, 'type': '文字框', 'displayColor': '', 'palette': ['#123']},
+                          {**RECT, 'no': 2, 'hidden': True}, {**RECT, 'hidden': True},
+                          {**RECT, 'no': 1, 'palette': ['#123']}]}
+        boxes = nodes._parse_canvas(json.dumps(data))[0]
+        self.assertEqual([(tag, rgb) for _, tag, rgb in nodes._preview_boxes(boxes)],
+                         [('01', (17, 34, 51)), ('04', (255, 209, 102))])
+        # The first row is drawn last. Moving it below the old layer must swap the visible border.
+        for rows, expected in [(data['boxes'], (255, 209, 102)), (data['boxes'][::-1], (17, 34, 51))]:
+            preview = render({'boxes': rows})[1]
+            np.testing.assert_array_equal((preview[0, 32, 0].numpy() * 255).round(), expected)
+
+    def test_preview_socket_palette_is_not_a_display_color(self):
+        layout = {'width': 64, 'height': 64, 'items': [
+            {'label': label, 'bbox': [0, 0, 64, 64], 'palette': ['#ff0000']}
+            for label in ('object', 'character', 'text')]}
+        boxes = nodes._layout_from_text(json.dumps(layout), 64, 64)[1]
+        self.assertEqual([(tag, rgb) for _, tag, rgb in nodes._preview_boxes(boxes)],
+                         [('01', (78, 161, 255)), ('02', (61, 220, 151)), ('03', (255, 209, 102))])
+
+    def test_preview_prompt_modes_preserve_content_and_box_identity(self):
+        data = {'width': 512, 'height': 112, 'boxes': [
+            {**RECT, 'x': 256, 'no': 107, 'type': '文字框', 'w': 240, 'h': 100,
+             'text': 'Title\nLine', 'desc': 'letters', 'displayColor': '#FF6E95', 'palette': COLORS},
+            {**RECT, 'no': 1, 'w': 240, 'h': 100, 'desc': 'Blue cup beside a window. ' * 12},
+            {**RECT, 'no': 4, 'desc': 'Never visible', 'hidden': True},
+        ]}
+        original = render(data, 'Scene')
+        fingerprints = set()
+        for mode in ('full', 'brief', 'hidden'):
+            canvas = {**data, 'boxPromptMode': mode}
+            fingerprints.add(nodes.MOSS_YXBOX.IS_CHANGED(画布数据=json.dumps(canvas)))
+            with patch.object(ImageDraw.ImageDraw, 'text', autospec=True, side_effect=ImageDraw.ImageDraw.text) as draw:
+                result = render(canvas, 'Scene')
+            for slot in (0, 2, 3, 4, 5, 6):
+                self.assertEqual(result[slot], original[slot])
+            values = [c.args[2] for c in draw.call_args_list]
+            self.assertEqual([s for s in values if s.isdecimal()], ['01', '107'])
+            self.assertNotIn('Never visible', values)
+            if mode == 'full':
+                np.testing.assert_array_equal(result[1], original[1])
+                self.assertIn('letters', values)
+            elif mode == 'brief':
+                self.assertEqual(len(values), 4)
+                self.assertTrue(values[1].startswith('Blue') and values[1].endswith('…'))
+                self.assertEqual(values[3], 'Title Line')
+            else:
+                self.assertEqual(values, ['01', '107'])
+            np.testing.assert_array_equal(result[1][0, :4], original[1][0, :4])
+        self.assertEqual(len(fingerprints), 3)
+        np.testing.assert_array_equal(render({**data, 'boxPromptMode': 'unknown'})[1], original[1])
+
+    def test_preview_mode_with_socket_only_and_empty_canvas(self):
+        layout = {'width': 64, 'height': 64, 'items': [
+            {'label': 'character', 'caption': 'Visible', 'bbox': [0, 0, 64, 64]}]}
+        result = render({'boxPromptMode': 'hidden'}, upstream=json.dumps(layout))
+        self.assertEqual(json.loads(result[0])['items'][0]['caption'], 'Visible')
+        blank = render({'boxes': [{**RECT, 'type': '角色框'}]})
+        np.testing.assert_array_equal(result[1], blank[1])
+
+    def test_cache_tracks_preview_and_palettes_but_ignores_temporary_urls(self):
         def fingerprint(box, summary=None):
             data = {"boxes": [{**RECT, **box}], "summaryPalette": summary}
             return nodes.MOSS_YXBOX.IS_CHANGED(画布数据=json.dumps(data))
 
-        self.assertEqual(fingerprint({}), fingerprint({"displayColor": "#ABCDEF"}))
+        self.assertNotEqual(fingerprint({'displayColor': ''}), fingerprint({'displayColor': '#ABCDEF'}))
+        self.assertNotEqual(fingerprint({'no': 1}), fingerprint({'no': 107}))
+        self.assertEqual(fingerprint({'url': 'first.png'}), fingerprint({'url': 'second.png'}))
         self.assertNotEqual(fingerprint({}), fingerprint({"palette": COLORS}))
         self.assertNotEqual(fingerprint({}), fingerprint({}, COLORS))
 

@@ -76,6 +76,37 @@ run(async ({ evaluate: e, click, rightClick, key, drag, resize, wheel }) => {
   assert.ok(await e('p.applyLayoutText(state.compileLayoutText())'));
   assert.deepEqual(await e('compiled().items.map(b=>b.palette)'),expected);
   assert.deepEqual(await e('compiled().summary.palette'),mixed.summary.palette);
+
+  // Backup restore must reject unrelated JSON and preserve the old tag store;
+  // a failed write must also leave memory untouched, while a valid write applies.
+  const backupCases = await e(`(async () => {
+    await new Promise(r => setTimeout(r, 30));
+    const ref = state.layoutProbe.tagOverRef();
+    ref.loaded = true;
+    ref.mine = [{t:'before',cn:''}]; ref.fav = []; ref.libs = [];
+    ref.rename = {}; ref.removed = {}; ref.moved = {}; ref.added = {};
+    const before = JSON.stringify(ref.mine);
+    const invalid = await state.layoutProbe.bkApply({unrelated:true});
+    const afterInvalid = JSON.stringify(ref.mine);
+    const original = app.api.fetchApi;
+    app.api.fetchApi = async (url, init) => {
+      if (String(url).endsWith('/store/tags_custom')) throw Error('simulated tag write failure');
+      return original(url, init);
+    };
+    const payload = {mine:[{t:'after',cn:''}],fav:[],libs:[],rename:{},removed:{},moved:{},added:{}};
+    const failed = await state.layoutProbe.bkApply(payload);
+    const afterFailedWrite = JSON.stringify(ref.mine);
+    app.api.fetchApi = original;
+    const applied = await state.layoutProbe.bkApply(payload);
+    return {invalid, before, afterInvalid, failed, afterFailedWrite, applied, final:JSON.stringify(ref.mine)};
+  })()`);
+  assert.equal(backupCases.invalid, false);
+  assert.equal(backupCases.before, backupCases.afterInvalid);
+  assert.equal(backupCases.failed, false);
+  assert.equal(backupCases.before, backupCases.afterFailedWrite);
+  assert.equal(backupCases.applied, true);
+  assert.equal(backupCases.final, JSON.stringify([{t:'after',cn:''}]));
+  console.log('PASS: invalid and failed Tag backup restore preserve data; valid restore commits');
   console.log('PASS: JSON dialog + compiled layout round trip, summary, 3 distinct box palettes and actual strip pixels');
 
   assert.equal(await e(`p.applyLayoutText(JSON.stringify({summary:{palette:['#123']},items:[]}))`),true);

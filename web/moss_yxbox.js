@@ -131,6 +131,10 @@ const CSS = `
 .yx-info b{color:#cfd3dd;font-weight:600;}
 .yx-topbar{display:flex;gap:6px;align-items:center;padding:0 2px 4px;}
 .yx-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
+.yx-box-prompts{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;
+  margin-left:auto;padding-left:10px;border-left:1px solid #384255;}
+.yx-box-prompts .yx-head-label{margin-right:3px;}
+.yx-box-prompts .yx-chip{padding-inline:7px;}
 .yx-form{display:flex;gap:8px;align-items:center;}
 .yx-form-label{font-size:12px;color:#9aa0b0;min-width:64px;}
 .yx-input{flex:1 1 auto;min-width:120px;height:26px;background:#0f1015;color:#dfe2ea;border:1px solid #34363f;
@@ -746,7 +750,9 @@ function setup(node) {
     imageStampUrl: "",
     imageStampAt: 0,
     imageBytes: 0,
-    imageImportAgain: false,
+    // 只在本次连线成功落图后置位；换文件、同名覆盖、重试都不是重新接线。
+    socketImageApplied: false,
+    pngFromSocket: false,
     imageImportSeq: 0,
     imageImportBusy: false,
     // 这次导入的原图里有几份排版可挑（「切换排版」按钮用）
@@ -912,19 +918,6 @@ function setup(node) {
   const PROSE_PAD = 18;
   let proseWidget = null;
   let proseAutoPx = PROSE_FIXED;   // 固定高度（保留变量只为兼容老调用）
-  try {
-    proseWidget = (node.widgets || []).find((item) => item && (item.name === "整体描述" || item.name === "画面描述")) || null;
-    if (proseWidget) {
-      proseWidget.computeSize = function (width) {
-        return [Math.max(160, (width || node.size?.[0] || 400) - 24), proseHeight()];
-      };
-      proseWidget.options = proseWidget.options || {};
-      proseWidget.options.minHeight = PROSE_FIXED;
-      proseWidget.options.maxHeight = PROSE_MAX_GROW;
-    }
-  } catch (_error) {
-    proseWidget = null;
-  }
 
   // 估算「整段文字按当前宽度排下来要多高」——只读文本 + measureText，不碰布局，不会引起节点高度反复
   let proseMeasureCtx = null;
@@ -1118,22 +1111,44 @@ function setup(node) {
   proseBox.appendChild(proseHead);
   proseBox.appendChild(proseArea);
   root.appendChild(proseBox);
-  // 原生「整体描述」控件完全隐藏，只留作存值与序列化（老工作流里的文字照常读出来）
-  try {
-    if (proseWidget) {
-      proseWidget.hidden = true;
-      proseWidget.computeSize = () => [0, -4];
-      proseWidget.draw = () => {};
-      if (proseWidget.options) proseWidget.options.hidden = true;
-      if (proseWidget.element) proseWidget.element.style.display = "none";
+  // ComfyUI 可能重建原生控件。导入、编辑、撤销和导出都使用当前控件，兼容旧名。
+  const captionWidget = () => {
+    const live = widget("整体描述") || widget("画面描述") || null;
+    if (live === proseWidget) return live;
+    proseWidget = live;
+    if (live) {
+      try {
+        live.hidden = true;
+        live.computeSize = () => [0, -4];
+        live.draw = () => {};
+        live.options ||= {};
+        live.options.hidden = true;
+        live.options.minHeight = PROSE_FIXED;
+        live.options.maxHeight = PROSE_MAX_GROW;
+        if (live.element) live.element.style.display = "none";
+      } catch (_error) {
+        // 不能调整外观时仍保留控件的读写能力。
+      }
     }
-  } catch (_error) {
-    // 忽略
-  }
-  proseArea.value = String(proseWidget?.value ?? "");
+    return live;
+  };
+  const readCaption = () => String(captionWidget()?.value ?? proseArea.value);
+  let lastProseText = null;
+  const displayCaption = (text) => {
+    if (proseArea.value !== text) proseArea.value = text;
+    lastProseText = text;
+  };
+  const writeCaption = (value) => {
+    const text = String(value ?? "");
+    const target = captionWidget();
+    if (target && target.value !== text) target.value = text;
+    // 切工作流时画布可能暂时离开页面。即使原生值没变，也要立即同步可见框。
+    displayCaption(text);
+  };
+  displayCaption(readCaption());
   proseArea.addEventListener("input", () => {
-    if (!proseWidget) return;
-    proseWidget.value = proseArea.value;
+    writeCaption(proseArea.value);
+    scheduleSideCommit();
     try {
       proseWidget.callback?.(proseArea.value);
     } catch (_error) {
@@ -1250,6 +1265,8 @@ function setup(node) {
   };
   let sideCommitTimer = null;
   const scheduleSideCommit = () => {
+    // 工作流可能在输入后立即保存/执行；只合并撤销步骤，不延迟序列化。
+    if (wData && !state.suppress) wData.value = serialize();
     try { clearTimeout(sideCommitTimer); } catch (_error) { /* 忽略 */ }
     sideCommitTimer = setTimeout(() => {
       sideCommitTimer = null;
@@ -1324,7 +1341,7 @@ function setup(node) {
   // 「导入原图」：从一张 PNG 的文件信息里找回生成它用的布局提示词，并把这张图当背景图放进来
   const pngBtn = el("button", "yx-chip yx-act yx-act-image yx-ic yx-ic-import", "导入原图");
   pngBtn.type = "button";
-  pngBtn.title = "选一张 PNG 原图：从它的文件信息里找回「生成这张图用的布局提示词」（框、类型、编号、文字、描述、整体描述），同时把这张图按原图尺寸铺成背景图1、画布尺寸来源自动切到「按图片原始尺寸」。\n"
+  pngBtn.title = "选一张 PNG 原图：还原框、文字和描述，并放入「原图」行。用此按钮导入时，画布尺寸来源和比例都会切回原图。\n"
     + "不管这张图是哪个节点、哪个工作流生成的，只要工作流里某个节点的文本参数带着带 bbox 的布局 JSON，就能导入；只有接在出图链路上的那份会被优先采用。\n"
     + "如果生成这张图用的是自然语言提示词（没有 bbox），会把那段提示词放进「整体描述」，不生成框。\n"
     + "图片被压缩/转存工具抹掉文件信息时读不到。";
@@ -1342,7 +1359,7 @@ function setup(node) {
       showToast("这张图里没有多份排版可选");
       return;
     }
-    openPngChooser(state.pngCandidates, switchBtn, state.pngImageUrl);
+    openPngChooser(state.pngCandidates, switchBtn, state.pngImageUrl, state.pngFromSocket);
   });
   topBar.appendChild(switchBtn);
   // 只有「这次导入的图确实有多份排版」时才让切换键可用
@@ -1534,6 +1551,42 @@ function setup(node) {
   toolsRow.appendChild(vDivBtn);
   toolsRow.appendChild(vDivNum);
   toolsRow.appendChild(vDivColor);
+
+  // 和预览图共用一个显示选项，不改变 box.hidden、框内原文或编辑撤销栈。
+  const promptGroup = el("div", "yx-box-prompts");
+  promptGroup.setAttribute("role", "group");
+  promptGroup.setAttribute("aria-label", "框内提示词");
+  promptGroup.appendChild(el("span", "yx-head-label", "框内提示词"));
+  const promptButtons = new Map();
+  const syncBoxPromptMode = (saved) => {
+    state.boxPromptMode = promptButtons.has(saved) ? saved : "full";
+    for (const [mode, button] of promptButtons) {
+      const active = state.boxPromptMode === mode;
+      button.classList.toggle("yx-active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+  };
+  for (const [mode, name, hint] of [
+    ["full", "完整", "按原来的方式在框内显示文字和描述，内容随框宽换行。"],
+    ["brief", "简洁", "每个框只显示一行短摘录，文字框优先显示原文。双击框可编辑原文。"],
+    ["hidden", "隐藏", "不显示框内文字和描述，保留框线、编号和调色板色条。不会隐藏框本身。"],
+  ]) {
+    const button = el("button", "yx-chip", name);
+    button.type = "button";
+    button.dataset.mode = mode;
+    button.title = `${hint}\n画布立即切换，输出预览图在下次运行时同步。提示词和草稿保留原文。`;
+    button.addEventListener("click", () => {
+      if (state.boxPromptMode === mode) return;
+      syncBoxPromptMode(mode);
+      if (wData) wData.value = serialize();
+      paint();
+      node.graph?.setDirtyCanvas?.(true, true);
+    });
+    promptButtons.set(mode, button);
+    promptGroup.appendChild(button);
+  }
+  syncBoxPromptMode();
+  head.appendChild(promptGroup);
 
   // 画布区高度（方案 A）：填了就按这个高度显示画布区，留空则按窗口预算 + 画布长宽比自动算。
   // 默认留空，所以初始高度和以前完全一样；值存在节点里，跨会话保留。
@@ -1805,8 +1858,12 @@ function setup(node) {
     const target = event.target;
     if (target?.closest?.(".yx-pal-overlay")) return;
     const canClosest = target && typeof target.closest === "function";
+    // 文档捕获监听属于当前节点；不能拦截其它节点的输入框或重复滚动其列表。
+    const owner = canClosest ? target.closest(".yx-root") : null;
+    if (owner && owner !== root) return;
     const editable = isEditable(target);
     if (editable) {
+      if (!owner) return;
       event.stopPropagation();
       return;
     }
@@ -1935,8 +1992,8 @@ function setup(node) {
         y: src.y,
         w: src.w,
         h: src.h,
-        text: src.text || "",
-        desc: src.desc || "",
+        text: committedText(src).text || "",
+        desc: committedText(src).desc || "",
         displayColor: src.displayColor || "",
         palette: [...(src.palette || [])],
       };
@@ -2208,7 +2265,7 @@ function setup(node) {
   // 给它一个固定的收口，列表区滚到底时不再是「突然被切断」的样子。
   // 版本号不再写死在 JS 里（发版时最容易忘改）：先显示兜底串，随即向本插件后端
   // 的 /moss_yxbox/version 取「实际安装版本」覆盖它——改 pyproject.toml 后刷新页面即生效。
-  const STATUS_VERSION_FALLBACK = "1.2.0";
+  const STATUS_VERSION_FALLBACK = "1.3.0";
   const statusBar = el("div", "yx-statusbar");
   const sbLeft = el("div", "yx-sb-group");
   const sbRight = el("div", "yx-sb-group");
@@ -2657,13 +2714,14 @@ function setup(node) {
     menu.style.top = `${top}px`;
   });
 
-  document.addEventListener("pointerdown", (event) => {
+  const onMenuOutsideDown = (event) => {
     if (menu.style.display === "none") return;
     if (event.target && menu.contains && menu.contains(event.target)) return;
     // 「选排版」的弹窗是粘住的：点到别的节点里也不关，几个节点可以同时弹着各选各的
     if (state.menuSticky && !(state.root && state.root.contains(event.target))) return;
     closeMenu();
-  }, true);
+  };
+  document.addEventListener("pointerdown", onMenuOutsideDown, true);
 
   // 键盘：Delete / Backspace 删选中（两次确认），Ctrl+C / Ctrl+V 复制粘贴
   // 用 capture 阶段抢在 ComfyUI 自己处理之前，免得 Delete 被当成「删除整个节点」
@@ -3033,12 +3091,16 @@ function setup(node) {
   };
 
   // ---------------------------------------------------------------- state io
-  const serialize = () => {
+  // 编辑库的文字预览留在画布对象中，输出、快照和工作流一律使用确认前的值。
+  const committedText = (box) => state.editorOriginals?.get(box) ?? box;
+  const serialize = (includeView = true) => {
     const payload = {
       // 画布宽高：后端出图/预览/提示词一律按这个尺寸算，
       // 这样「画布上看到的几乘几」就是生成图的几乘几，不管尺寸是从哪里来的。
       width: Math.round(S.width),
       height: Math.round(S.height),
+      // 随节点的「画布数据」发给后端。默认完整时省略，兼容旧工作流。
+      boxPromptMode: includeView && state.boxPromptMode !== "full" ? state.boxPromptMode : undefined,
       // 布局 JSON 之外的前后提示词（空字符串表示没有）
       prefix: String(state.prefix || ""),
       suffix: String(state.suffix || ""),
@@ -3050,8 +3112,8 @@ function setup(node) {
         y: Math.round(box.y),
         w: Math.round(box.w),
         h: Math.round(box.h),
-        text: box.text,
-        desc: box.desc,
+        text: committedText(box).text,
+        desc: committedText(box).desc,
         displayColor: box.displayColor || "",
         palette: [...(box.palette || [])],
         hidden: !!box.hidden,
@@ -3078,10 +3140,12 @@ function setup(node) {
   };
 
   const commit = () => {
-    if (state.suppress) return;
-    if (wData) wData.value = serialize();
+    if (state.suppress || state.disposed) return;
+    const data = serialize();
+    if (wData && wData.value !== data) wData.value = data;
     node.graph?.setDirtyCanvas?.(true, true);
-    rememberStep();
+    // 切换显示方式不消耗一次编辑撤销，也不清空重做记录。
+    rememberStep(state.boxPromptMode === "full" ? data : serialize(false));
   };
 
   // ---------------------------------------------------------------- undo
@@ -3093,19 +3157,15 @@ function setup(node) {
   let lastSnap = null;
   let lastKey = null;
 
-  const snapshotKey = () => JSON.stringify({ w: S.width, h: S.height, d: serialize() });
-  const captureSnapshot = () => ({ width: S.width, height: S.height, data: serialize() });
+  const captureSnapshot = (data = serialize(false)) => ({ width: S.width, height: S.height, data, caption: readCaption() });
+  const snapshotKey = (snap) => snap.caption.length + ":" + snap.caption + snap.data;
 
-  const rememberStep = () => {
-    let key;
-    try {
-      key = snapshotKey();
-    } catch {
-      return;
-    }
+  const rememberStep = (data) => {
+    const snap = captureSnapshot(data);
+    const key = snapshotKey(snap);
     if (state.restoring) {
       lastKey = key;
-      lastSnap = captureSnapshot();
+      lastSnap = snap;
       return;
     }
     if (key === lastKey) return;
@@ -3115,7 +3175,7 @@ function setup(node) {
       redoStack.length = 0;      // 重新动手之后，之前撤销掉的分支就作废了
     }
     lastKey = key;
-    lastSnap = captureSnapshot();
+    lastSnap = snap;
     refreshUndoButton();
   };
 
@@ -3123,8 +3183,8 @@ function setup(node) {
     undoStack.length = 0;
     redoStack.length = 0;
     try {
-      lastKey = snapshotKey();
       lastSnap = captureSnapshot();
+      lastKey = snapshotKey(lastSnap);
     } catch {
       lastKey = null;
       lastSnap = null;
@@ -3166,6 +3226,7 @@ function setup(node) {
     try {
       S.width = clampSize(snap.width);
       S.height = clampSize(snap.height);
+      if (typeof snap.caption === "string") writeCaption(snap.caption);
       // 撤销 / 重做也要把前置、后置提示词一起回到那一步（它们同样存在画布数据里）
       setSideProse(
         typeof payload.prefix === "string" ? payload.prefix : "",
@@ -3218,8 +3279,6 @@ function setup(node) {
     layout();
     commit();
     state.restoring = false;
-    lastKey = snapshotKey();
-    lastSnap = captureSnapshot();
     // 快照里只存 URL，图片本体从上游重新挂一次
     for (const bg of S.bgs) {
       if (!bg || bg.kind === SOURCE_KIND) continue;
@@ -3811,13 +3870,10 @@ function setup(node) {
     const bind = (input, field, expand) => {
       input.addEventListener("input", () => {
         if (locked(field)) return;
-        box[field] = input.value;
         if (expand && document.activeElement !== expand) expand.value = input.value;
         // 编辑库开着：节点上的改动只做预览，真正写入要等「应用并关闭」
-        if (state.editorOpen && globalThis.__yxEditorNodeEdited) {
-          globalThis.__yxEditorNodeEdited(box, field, input.value);
-          return;
-        }
+        if (state.editorOpen) return editorNodeEdited(box, field, input.value);
+        box[field] = input.value;
         commit();
         paint();
       });
@@ -4328,7 +4384,7 @@ function setup(node) {
 
   function refreshRows() {
     syncPaletteTools();
-  try { if (globalThis.__yxEditorSyncFromNode) globalThis.__yxEditorSyncFromNode(); } catch (_error) { /* 忽略 */ }
+    if (state.editorOpen) editorSyncFromNode();
     invalidateHeightCache();
     const __yxT0 = __yxNow();
     // 上一次的行数（数据条数，不是 DOM 行数：空列表时 DOM 里是一个占位行）：
@@ -4459,7 +4515,7 @@ function setup(node) {
 
   const syncRows = () => {
     syncPaletteTools();
-    try { if (globalThis.__yxEditorSyncFromNode) globalThis.__yxEditorSyncFromNode(); } catch (_error) { /* 忽略 */ }
+    if (state.editorOpen) editorSyncFromNode();
     for (const row of S.rows.values()) row.__sync?.();
     state.syncBar?.();
   };
@@ -5132,33 +5188,23 @@ function setup(node) {
     c.fillStyle = "#0d0e12";
     c.fillText(text, px + pad, py + lh / 2 + 0.5);
     c.restore();
-    return lh;
+    return { width: lw, height: lh };
+  }
+
+  // 画图和换图时还原的框共用同一套变换，包括留白、裁切和锁定的矩形。
+  function fittedImageRect(image, x, y, w, h, fit) {
+    const iw = image.naturalWidth || image.width || 1;
+    const ih = image.naturalHeight || image.height || 1;
+    if (fit === "填充") return { x, y, w, h };
+    const scale = fit === "裁切" ? Math.max(w / iw, h / ih) : Math.min(w / iw, h / ih);
+    const dw = iw * scale;
+    const dh = ih * scale;
+    return { x: x + (w - dw) / 2, y: y + (h - dh) / 2, w: dw, h: dh };
   }
 
   function drawFitted(c, image, x, y, w, h, fit) {
-    const iw = image.naturalWidth || image.width || 1;
-    const ih = image.naturalHeight || image.height || 1;
-    if (fit === "填充") {
-      c.drawImage(image, x, y, w, h);
-      return;
-    }
-    if (fit === "锁比例") {
-      // 矩形本身已按原图比例缩放，这里按 contain 绘制，任何情况下都不拉变形
-      const scale0 = Math.min(w / iw, h / ih);
-      c.drawImage(image, x + (w - iw * scale0) / 2, y + (h - ih * scale0) / 2, iw * scale0, ih * scale0);
-      return;
-    }
-    if (fit === "裁切") {
-      const scale = Math.max(w / iw, h / ih);
-      const dw = iw * scale;
-      const dh = ih * scale;
-      c.drawImage(image, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
-      return;
-    }
-    const scale = Math.min(w / iw, h / ih);
-    const dw = iw * scale;
-    const dh = ih * scale;
-    c.drawImage(image, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
+    const rect = fittedImageRect(image, x, y, w, h, fit);
+    c.drawImage(image, rect.x, rect.y, rect.w, rect.h);
   }
 
   function drawGrid(c, g, left, top, cw, chh) {
@@ -5350,6 +5396,58 @@ function setup(node) {
     c.restore();
   }
 
+  // 只量一小段前缀；拖动或平移时复用摘录，避免对长描述整段断行。
+  const briefCache = new WeakMap();
+  const graphemes = typeof Intl.Segmenter === "function" ? new Intl.Segmenter() : null;
+  function briefExcerpt(c, box, source, limit) {
+    const cached = briefCache.get(box);
+    if (cached?.source === source && cached.limit === limit) return cached;
+    const text = source.trim().replace(/\s+/g, " ");
+    const parts = [];
+    for (const part of graphemes ? graphemes.segment(text) : text) {
+      parts.push(graphemes ? part.segment : part);
+      if (parts.length === 32) break;
+    }
+    let line = parts.join("");
+    if (line.length < text.length || c.measureText(line).width > limit) {
+      let lo = 0, hi = parts.length;
+      while (lo < hi) {
+        const mid = Math.ceil((lo + hi) / 2);
+        if (c.measureText(parts.slice(0, mid).join("") + "…").width <= limit) lo = mid;
+        else hi = mid - 1;
+      }
+      line = parts.slice(0, lo).join("").trimEnd();
+      const space = line.lastIndexOf(" ");
+      if (space >= line.length * 0.65 && /[a-z]/i.test(parts[lo] || "")) line = line.slice(0, space);
+      line += "…";
+    }
+    const result = { source, limit, line, width: c.measureText(line).width };
+    briefCache.set(box, result);
+    return result;
+  }
+
+  function drawBriefPrompt(c, box, x, y, w, h, tag) {
+    const source = box.type === TYPE_TEXT && box.text?.trim() ? box.text : box.desc;
+    if (!source) return;
+    // 优先和编号共用一行，窄而高的框改放在编号下方。
+    const below = w - tag.width < 58 && h >= tag.height + 20;
+    const dx = below ? 2 : Math.ceil(tag.width);
+    const dy = below ? tag.height : 4;
+    const limit = Math.min(132, Math.floor(w - dx - 10));
+    if (limit < 12 || h - dy < 16) return;
+    c.save();
+    c.font = "12px system-ui, sans-serif";
+    c.textBaseline = "middle";
+    const excerpt = briefExcerpt(c, box, source, limit);
+    if (excerpt.line && excerpt.width <= limit) {
+      c.fillStyle = "rgba(12,16,24,0.78)";
+      c.fillRect(x + dx, y + dy, Math.ceil(excerpt.width) + 8, 16);
+      c.fillStyle = "#f0f3fa";
+      c.fillText(excerpt.line, x + dx + 4, y + dy + 8);
+    }
+    c.restore();
+  }
+
   function drawBox(c, box, index, g, left, top) {
     const x = left + box.x * g.scale;
     const y = top + box.y * g.scale;
@@ -5376,14 +5474,14 @@ function setup(node) {
 
     // 编号标签（用自己的编号：新画的往后排，不受列表顺序影响）
     const label = String(Number(box.__no) || index + 1).padStart(2, "0");
-    const tagH = drawTag(c, label, x, y, color);
-
-    // 框内文字 / 描述：字号跟着框在屏幕上的大小走，缩放节点时不会挤成一团
-    const lines = [];
-    // 文字里的换行也当成多行排，不然画布上会多出一个「空小方块」（换行符的占位字形）
-    if (box.type === TYPE_TEXT && box.text) lines.push(...String(box.text).split("\n"));
-    if (box.desc) lines.push(box.desc);
-    if (lines.length) {
+    const tag = drawTag(c, label, x, y, color);
+    if (state.boxPromptMode === "brief") {
+      drawBriefPrompt(c, box, x, y, w, h, tag);
+    } else if (state.boxPromptMode === "full" && (box.desc || (box.type === TYPE_TEXT && box.text))) {
+      const tagH = tag.height;
+      const lines = [];
+      if (box.type === TYPE_TEXT && box.text) lines.push(box.text);
+      if (box.desc) lines.push(box.desc);
       const fontSize = Math.round(clamp(Math.min(w, h) * 0.32, 9, 14));
       const lineHeight = fontSize + 3;
       c.save();
@@ -5487,6 +5585,8 @@ function setup(node) {
   const beginEdit = (item) => {
     commitEdit();
     const box = item;
+    const field = box.type === TYPE_TEXT ? "text" : "desc";
+    if (box.lock?.[field]) return showToast("该字段已锁定，请先在绘框区解锁");
     const g = geo();
     const theCanvas = canvas.getBoundingClientRect();
     const theStage = stage.getBoundingClientRect();
@@ -5510,17 +5610,15 @@ function setup(node) {
     ta.setSelectionRange(ta.value.length, ta.value.length);
     ta.addEventListener("pointerdown", (event) => event.stopPropagation());
     ta.addEventListener("input", () => {
-      if (box.type === TYPE_TEXT) box.text = ta.value;
-      else box.desc = ta.value;
+      if (box.lock?.[field]) return;
+      if (state.editorOpen) editorNodeEdited(box, field, ta.value);
+      else box[field] = ta.value;
       syncRows();
-      if (state.editorOpen && globalThis.__yxEditorNodeEdited) {
-        globalThis.__yxEditorNodeEdited(box, box.type === TYPE_TEXT ? "text" : "desc", ta.value);
-      } else {
-        commit();
-      }
+      if (!state.editorOpen) commit();
       paint();
     });
     ta.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (event.key === "Escape") {
         event.preventDefault();
         commitEdit();
@@ -5539,7 +5637,7 @@ function setup(node) {
     state.editing = null;
     editing.ta.remove();
     syncRows();
-    commit();
+    if (!state.editorOpen) commit();
   };
 
   // ---------------------------------------------------------------- pointer
@@ -6130,15 +6228,10 @@ function setup(node) {
   });
 
   // 点画布外任何位置都退出框内输入
-  document.addEventListener(
-    "pointerdown",
-    (event) => {
-      if (!state.editing) return;
-      if (event.target === state.editing.ta) return;
-      commitEdit();
-    },
-    true,
-  );
+  const onEditorOutsideDown = (event) => {
+    if (state.editing && event.target !== state.editing.ta) commitEdit();
+  };
+  document.addEventListener("pointerdown", onEditorOutsideDown, true);
 
   // ---------------------------------------------------------------- background inputs
   const ensureBgInputs = () => {
@@ -6512,10 +6605,13 @@ function setup(node) {
   function sizeModeOptions() {
     const list = [MODE_CUSTOM, MODE_SCALED];
     const source = sourceBg();
-    if (source && Number(source.natW) > 0 && Number(source.natH) > 0) list.push(MODE_SOURCE);
+    // 恢复工作流时两张图可能先后才解码完成，暂时保留存档里选中的来源。
+    const available = (bg, mode) => (Number(bg.natW) > 0 && Number(bg.natH) > 0)
+      || (bg.restoringImage && wMode?.value === mode);
+    if (source && available(source, MODE_SOURCE)) list.push(MODE_SOURCE);
     const entries = S.bgs
       .filter((bg) => bg && bg.kind !== SOURCE_KIND && Number(bg.slot) >= 0
-        && Number(bg.natW) > 0 && Number(bg.natH) > 0)
+        && available(bg, `按背景图${Number(bg.slot) + 1}的原始尺寸`))
       .slice()
       .sort((a, b) => Number(a.slot) - Number(b.slot));
     for (const bg of entries) list.push(`按背景图${Number(bg.slot) + 1}的原始尺寸`);
@@ -6665,13 +6761,22 @@ function setup(node) {
     refreshInfo();
   };
 
+  // 工作流恢复、上游预览和执行结果可能同时解码同一行；只采用最新请求。
+  const bgLoads = new WeakMap();
+  const loadForRow = async (bg, url) => {
+    const ticket = {};
+    bgLoads.set(bg, ticket);
+    const image = await loadImage(url);
+    if (state.disposed || bgLoads.get(bg) !== ticket || !S.bgs.includes(bg)) return null;
+    return image;
+  };
   const attachBackground = async (slotIndex, force = false) => {
     const url = upstreamImageURL(slotIndex);
     if (!url) return;
     const bg = ensureBgEntry(slotIndex);
     if (!force && bg.url === url && bg.image) return;
-    const image = await loadImage(url);
-    if (!image) return;
+    const image = await loadForRow(bg, url);
+    if (!image || upstreamImageURL(slotIndex) !== url) return;
     const first = !bg.image;
     bg.image = image;
     bg.url = url;
@@ -6685,6 +6790,7 @@ function setup(node) {
   };
 
   const syncBackgrounds = async () => {
+    if (state.disposed) return;
     // 载入工作流时连线会一条一条恢复，原来每恢复一条就整轮重算一遍（ensureBgInputs + 逐张加载图 + 重建列表 + layout + commit），
     // 节点越多、连的输入越多就越卡，还会互相打断。这里加一把锁 + 末尾补跑一次，保证同一时刻只有一轮在跑。
     if (state.bgSyncBusy) {
@@ -6700,7 +6806,11 @@ function setup(node) {
         const index = bgSlotIndex(slot.name);
         if (index >= 0 && slot.link != null) slots.add(index);
       }
-      for (const index of slots) await attachBackground(index);
+      for (const index of slots) {
+        if (state.disposed) return;
+        await attachBackground(index);
+      }
+      if (state.disposed) return;
       refreshRows();
       layout();
       commit();
@@ -6716,6 +6826,7 @@ function setup(node) {
   // 连线变化很密（载入工作流时一次几十个），统一压成一次：80ms 内多次变化只跑最后一轮
   let syncBgTimer = 0;
   const scheduleSyncBackgrounds = (delay = 80) => {
+    if (state.disposed) return;
     clearTimeout(syncBgTimer);
     syncBgTimer = setTimeout(() => {
       syncBgTimer = 0;
@@ -6727,6 +6838,7 @@ function setup(node) {
   // 轻量轮询（只比字符串，300ms 一次），比依赖各种回调更可靠
   let bgWatchTimer = 0;
   let bgWatchKey = "";
+  let resumeTickOnMount = false;
   const backgroundKey = () => {
     const parts = [];
     for (const slot of node.inputs || []) {
@@ -6741,7 +6853,12 @@ function setup(node) {
     if (bgWatchTimer) return;
     bgWatchKey = backgroundKey();
     bgWatchTimer = setInterval(() => {
-      if (!state.ready) return;
+      if (!state.ready || state.disposed) return;
+      // 复用已有轮询：暂时离开页面时不空转，重新挂载后只启动一条同步循环。
+      if (resumeTickOnMount && canvas.isConnected) {
+        resumeTickOnMount = false;
+        requestAnimationFrame(tick);
+      }
       const key = backgroundKey();
       if (key === bgWatchKey) return;
       bgWatchKey = key;
@@ -6876,12 +6993,15 @@ function setup(node) {
         const url = typeof item.url === "string" ? item.url : "";
         if (url && !bg.image) {
           bg.url = url;
-          loadImage(url).then((image) => {
+          bg.restoringImage = true;
+          loadForRow(bg, url).then((image) => {
+            bg.restoringImage = false;
+            if (state.disposed || !S.bgs.includes(bg)) return;
+            scheduleRestoredImageRefresh();
             if (!image) return;
             bg.image = image;
             bg.natW = bg.natW || image.naturalWidth || image.width || 0;
             bg.natH = bg.natH || image.naturalHeight || image.height || 0;
-            scheduleRestoredImageRefresh();
           });
         }
       }
@@ -6917,7 +7037,11 @@ function setup(node) {
         data = null;
       }
     }
+    syncBoxPromptMode(data?.boxPromptMode);
     restoreCanvas(data);
+    // 已有的接口原图随工作流恢复时，继续使用存档中的尺寸来源和比例。
+    state.socketImageApplied = !!sourceBg()?.url && (inputSlot("导入原图")?.link != null
+      || !!info.inputs?.some(slot => slot?.name === "导入原图" && slot.link != null));
     // 坐标体系跟着工作流走：存过 draft 就按草稿 JSON 显示（老工作流没有这个值 → 维持左下原点）
     try {
       state.coordMode = String(node.properties?.yxCoordMode || "canvas") === "draft" ? "draft" : "canvas";
@@ -6942,9 +7066,7 @@ function setup(node) {
     try {
       state.proseH = clamp(Math.round(Number(node.properties?.yxProseH) || 64), 48, 1200);
       applyProseBoxHeight();
-      if (proseWidget && proseArea.value !== String(proseWidget.value ?? "")) {
-        proseArea.value = String(proseWidget.value ?? "");
-      }
+      displayCaption(readCaption());
     } catch (_error) {
       // 忽略
     }
@@ -6974,7 +7096,7 @@ function setup(node) {
 
   const attachBackgroundByURL = async (slotIndex, url, transient = false) => {
     const bg = ensureBgEntry(slotIndex);
-    const image = await loadImage(url);
+    const image = await loadForRow(bg, url);
     if (!image) return;
     const first = !bg.image;
     bg.image = image;
@@ -6998,6 +7120,7 @@ function setup(node) {
   const originalExecuted = node.onExecuted;
 
   node.onExecuted = function (message) {
+    if (state.disposed) return originalExecuted?.call?.(this, message);
     try {
       applyOutputs(message);
       if (message?.dims) {
@@ -7045,17 +7168,65 @@ function setup(node) {
     return result;
   };
 
+  const connectionTimers = new Set();
+  const afterConnection = (fn, delay) => {
+    const timer = setTimeout(() => {
+      connectionTimers.delete(timer);
+      if (!state.disposed) fn();
+    }, delay);
+    connectionTimers.add(timer);
+  };
+  const invalidateImageImport = () => {
+    state.imageImportSeq = (state.imageImportSeq || 0) + 1;
+    state.imageImportBusy = false;
+    state.imageImportSource = "";
+    state.imageImportOk = false;
+  };
   const originalRemoved = node.onRemoved;
   node.onRemoved = function () {
     state.cancelPalette?.();
     if (state.editorOpen) closePromptEditor(false);
     editorState.dom?.overlay.remove();
+    setState.dom?.overlay.remove();
+    previewStore.viewer?.remove();
+    state.disposed = true;
+    invalidateImageImport();
+    for (const timer of connectionTimers) clearTimeout(timer);
+    connectionTimers.clear();
+    imageCache.clear();
+    clearTimeout(sideCommitTimer);
+    clearTimeout(syncBgTimer);
+    clearTimeout(restoredImgTimer);
+    clearTimeout(zoomPaintTimer);
+    clearTimeout(listRelayoutTimer);
+    clearTimeout(toastTimer);
+    if (paintRaf) cancelAnimationFrame(paintRaf);
+    clearTimeout(tagActsHideTimer);
+    tagActsFloat?.remove();
+    socketEvents?.removeEventListener?.("executed", onUpstreamExecuted);
+    socketEvents?.removeEventListener?.("executing", onExecutionState);
+    socketEvents?.removeEventListener?.("execution_interrupted", onExecutionEnd);
+    socketEvents?.removeEventListener?.("execution_error", onExecutionEnd);
+    if (globalThis.__yxSpans) {
+      globalThis.__yxSpans = globalThis.__yxSpans.filter((span) => span !== state.perfSpan);
+      if (!globalThis.__yxSpans.length) {
+        clearInterval(globalThis.__yxPerfTimer);
+        globalThis.__yxPerfTimer = 0;
+        if (globalThis.__yxPerfFrame) cancelAnimationFrame(globalThis.__yxPerfFrame);
+        globalThis.__yxPerfFrame = 0;
+        globalThis.__yxGeoProbe?.release?.();
+      }
+    }
     window.removeEventListener("keydown", onNodeKeyDown, true);
     stopBackgroundWatch();
     // 撤掉挂在 window 上的「松手结算」监听，避免节点删掉后还留着
     try {
-      window.removeEventListener?.("pointerdown", state.proseDownHandler, true);
-      window.removeEventListener?.("pointerup", state.proseUpHandler, true);
+      document.removeEventListener("pointerdown", onMenuOutsideDown, true);
+      document.removeEventListener("pointerdown", onEditorOutsideDown, true);
+      for (const type of ["pointerup", "pointercancel"]) {
+        window.removeEventListener(type, syncProseBoxHeight, true);
+        window.removeEventListener(type, syncSideHeights, true);
+      }
       window.removeEventListener?.("wheel", state.wheelZoomHandler, true);
       if (state.wheelListHandler) document.removeEventListener("wheel", state.wheelListHandler, true);
       state.stageObserver?.disconnect?.();
@@ -7068,6 +7239,7 @@ function setup(node) {
   const originalConnections = node.onConnectionsChange;
   node.onConnectionsChange = function (type, index, connected, link_info, ioSlot) {
     const result = originalConnections?.call?.(this, type, index, connected, link_info, ioSlot);
+    if (state.disposed) return result;
     const slotIndex = ioSlot ? bgSlotIndex(ioSlot.name) : -1;
     const isLayoutSlot = String(ioSlot?.name || "") === LAYOUT_INPUT_NAME;
     try {
@@ -7079,13 +7251,12 @@ function setup(node) {
       }
       if (String(ioSlot?.name || "") === "导入原图") {
         // 接上/断开这张图：立刻按当前那张图导一次，不用等下一帧轮询
-        setTimeout(() => {
+        invalidateImageImport();
+        if (connected === false) state.socketImageApplied = false;
+        afterConnection(() => {
           try {
             state.bgHintShown = false;
-  state.imageImportSource = "";
-            state.imageImportOk = false;
             if (connected === false) {
-              state.imageImportSeq = (state.imageImportSeq || 0) + 1;
               state.pngCandidates = [];
               state.pngImageUrl = "";
               syncLayoutSwitch();
@@ -7099,7 +7270,7 @@ function setup(node) {
       }
       if (isLayoutSlot) {
         // 换了一个上游文本框：等这一轮连接结算完，立刻按新接入的内容重来一遍
-        setTimeout(() => {
+        afterConnection(() => {
           try {
             lastLayoutText = null;
             lastLayoutOk = false;
@@ -7112,8 +7283,8 @@ function setup(node) {
       }
       // 有些上游节点要过一会儿才把图挂出来，补两次重试
       if (connected && slotIndex >= 0) {
-        setTimeout(() => { scheduleSyncBackgrounds(200); }, 400);
-        setTimeout(() => { scheduleSyncBackgrounds(200); }, 1500);
+        afterConnection(() => scheduleSyncBackgrounds(200), 400);
+        afterConnection(() => scheduleSyncBackgrounds(200), 1500);
       }
     } catch (error) {
       console.error("[MOSS YXBOX] 同步背景图失败", error);
@@ -7193,7 +7364,6 @@ function setup(node) {
       }
     }, 150);
   };
-  let lastProseText = null;
   let lastNodeH = -1;
   let lastAppliedProse = -1;
   // 节点高度变化 → 列表显示上限变化 → 防抖重排（拖节点时不想每帧都重排）
@@ -7220,11 +7390,16 @@ function setup(node) {
     return true;
   };
   const tick = () => {
-    if (!canvas.isConnected) return;
+    if (state.disposed) return;
+    if (!canvas.isConnected) {
+      resumeTickOnMount = true;
+      return;
+    }
     // 下面这几项都是「每帧去问一次外部有没有变化」的轮询，本身不产生画面变化，
     // 合并成 120ms 一次：肉眼无差别，但省掉了每帧的多次 DOM 查询与字符串比较。
     if (Date.now() - lastLinkedSyncAt > 120) {
       lastLinkedSyncAt = Date.now();
+      captionWidget(); // 重新绑定被宿主替换的控件，不在每一帧扫描控件列表。
       // 「布局提示词输入」接上文本后实时导入（文本没变就什么都不做）
       // 编辑库开着时跳过：否则上游一变就把正在预览的框顶掉
       if (state.editorOpen) {
@@ -7291,12 +7466,11 @@ function setup(node) {
       const nodeH = Number(node?.size?.[1]) || 0;
       key = `${Math.round(nodeW * zoom)}x${Math.round(nodeH * zoom)}@${window.devicePixelRatio || 1}`;
     }
-    // 「整体描述」对外只从我自己的 textarea 读，这里只做「外部改了原生值」时的回灌
+    // 导入已直接同步；这里只处理外部对原生控件的更改。
     if (proseWidget) {
       const text = String(proseWidget.value ?? "");
       if (text !== lastProseText) {
-        lastProseText = text;
-        if (proseArea.value !== text) proseArea.value = text;
+        displayCaption(text);
         if (syncProseAuto()) {
           layout();
           requestAnimationFrame(tick);
@@ -7720,18 +7894,25 @@ function setup(node) {
   // 表现就是「莫名其妙还留着上一张图」）
   const persistableImageUrl = (url) => (/^(blob|data):/i.test(String(url || "")) ? "" : String(url || ""));
 
-  // 应用一份候选：先把这张图铺成背景图列表里「原图」那一行（默认叠在最上层）、
-  // 画布切到「按导入原图的原始尺寸」（画布＝原图像素、不取整），再导入框/描述
-  const applyPngCandidate = async (cand, imageUrl = "") => {
+  // 按钮和本次连线的首张图完整还原；同一连线后续换图只更新当前规则依赖的尺寸。
+  const applyPngCandidate = async (cand, imageUrl = "", seq = state.imageImportSeq, fromSocket = false) => {
+    let layoutImage = null;
+    if (state.disposed || seq !== state.imageImportSeq) return false;
     if (state.editorOpen || state.cancelPalette) {
       showToast("请先完成调色板或编辑库操作，再导入原图或切换排版");
       return false;
     }
     if (imageUrl) {
-      state.pngImageUrl = imageUrl;
-      // 原图有一行自己的位置（背景图区里标着「原图」的那行），不占背景图编号
-      const bg = ensureSourceBg();
+      const previous = sourceBg();
       const image = await loadImage(imageUrl);
+      if (state.disposed || seq !== state.imageImportSeq || previous !== sourceBg()) return false;
+      if (state.editorOpen || state.cancelPalette) {
+        state.imageImportOk = false;
+        return false;
+      }
+      state.pngImageUrl = imageUrl;
+      const bg = ensureSourceBg();
+      bgLoads.delete(bg);
       if (!image) {
         // 这张图打不开就别把上一张图留在画布上，免得看着像「导进来的是一张别的图」
         bg.image = null;
@@ -7748,15 +7929,31 @@ function setup(node) {
       bg.natW = image.naturalWidth || image.width || 0;
       bg.natH = image.naturalHeight || image.height || 0;
       bg.hidden = false;
-      // 画布尺寸来源切成「按导入原图的原始尺寸」：画布＝原图像素尺寸（这一档不取整）
+      const keepSelection = fromSocket && state.socketImageApplied;
+      if (fromSocket) state.socketImageApplied = true;
       syncSizeModeOptions();
-      if (wMode) wMode.value = MODE_SOURCE;
       syncAspectOptions();
-      if (wAspect) wAspect.value = ASPECT_SOURCE;
-      if (bg.natW >= 8 && bg.natH >= 8) applyCanvasSize(Math.round(bg.natW), Math.round(bg.natH), true);
-      // 原图铺满画布：画布与原图等大，所以就是 1:1 全画布
-      fillBgIntoCanvas(bg);
-      syncSizeModeOptions();
+      if (!keepSelection) {
+        if (wMode) wMode.value = MODE_SOURCE;
+        if (wAspect) wAspect.value = ASPECT_SOURCE;
+      }
+      const mode = wMode?.value ?? MODE_SOURCE;
+      if (mode === MODE_SOURCE) {
+        if (bg.natW >= 8 && bg.natH >= 8) applyCanvasSize(bg.natW, bg.natH, true);
+        fillBgIntoCanvas(bg);
+      } else {
+        const usesSource = wBasis?.value === "不缩放" ? !activeBg() : aspectBgOf(wAspect?.value) === bg;
+        if (mode === MODE_SCALED && usesSource) applyModeSize();
+        fitBgToCanvas(bg);
+      }
+      layoutImage = bg;
+      if (!cand) {
+        refreshRows();
+        layout();
+        commit();
+        paint();
+        return true;
+      }
     }
     const custom = String(wMode?.value ?? "自定义尺寸") === "自定义尺寸";
     if (!imageUrl && custom && cand?.width >= 8 && cand?.height >= 8) {
@@ -7766,7 +7963,7 @@ function setup(node) {
       applyCanvasSize(cand.width, cand.height, true);
     }
     const text = String(cand?.json || "");
-    const ok = text ? applyLayoutText(text) : false;
+    const ok = text ? applyLayoutText(text, layoutImage) : false;
     if (!ok) {
       showToast(cand?.captionOnly ? "这段提示词读不出来" : "原图里的画布数据读不出来（可能被截断了）");
       return false;
@@ -7780,7 +7977,8 @@ function setup(node) {
     return true;
   };
 
-  const openPngChooser = (cands, anchorEl, imageUrl = "") => {
+  const openPngChooser = (cands, anchorEl, imageUrl = "", fromSocket = false) => {
+    const seq = state.imageImportSeq;
     closeMenu();
     state.menuSticky = true;
     menu.textContent = "";
@@ -7788,7 +7986,7 @@ function setup(node) {
     for (const cand of cands) {
       menuItem(cand.label, () => {
         closeMenu();
-        applyPngCandidate(cand, imageUrl);
+        applyPngCandidate(cand, imageUrl, seq, fromSocket);
       });
     }
     const rect = (anchorEl || root).getBoundingClientRect();
@@ -7814,7 +8012,8 @@ function setup(node) {
     syncLayoutSwitch();
   };
 
-  const runImageImport = async (buffer, imageUrl, anchorEl) => {
+  const runImageImport = async (buffer, imageUrl, anchorEl, seq = state.imageImportSeq, fromSocket = false) => {
+    if (state.disposed || seq !== state.imageImportSeq) return;
     state.pngCandidates = [];
     state.pngImageUrl = "";
     syncLayoutSwitch();
@@ -7822,10 +8021,12 @@ function setup(node) {
     try {
       meta = await pngMetaTexts(buffer);
     } catch (error) {
+      if (state.disposed || seq !== state.imageImportSeq) return;
       console.warn("[MOSS YXBOX] 读取原图信息失败", error);
       showToast("这个文件读不出来，换一张试试");
       return;
     }
+    if (state.disposed || seq !== state.imageImportSeq) return;
     const payload = {
       prompt: meta.get("prompt") || meta.get("Prompt") || "",
       workflow: meta.get("workflow") || meta.get("Workflow") || "",
@@ -7835,28 +8036,20 @@ function setup(node) {
     const cands = mossCandidates(payload, imageSize);
     const activeCands = cands.filter((cand) => cand.active);
     const pool = activeCands.length ? activeCands : cands;
-    if (pool.length === 1) {
-      rememberCandidates(pool, imageUrl);
-      await applyPngCandidate(pool[0], imageUrl);
-      return;
-    }
+    state.pngFromSocket = fromSocket;
+    rememberCandidates(pool, imageUrl);
     if (pool.length > 1) {
-      rememberCandidates(pool, imageUrl);
-      openPngChooser(pool, anchorEl, imageUrl);
+      openPngChooser(pool, anchorEl, imageUrl, fromSocket);
       return;
     }
-    rememberCandidates([], imageUrl);
-    // 没有布局 JSON：生成这张图用的是自然语言提示词 → 放进「整体描述」，不生成框
-    const prompt = bestPromptText(payload);
-    if (prompt) {
-      await applyPngCandidate({ json: prompt, captionOnly: true }, imageUrl);
-      return;
-    }
-    // 连提示词都没有：至少把图当背景图放进来，让用户自己画框
-    if (imageUrl) await applyPngCandidate(null, imageUrl);
+    const prompt = pool.length ? "" : bestPromptText(payload);
+    const cand = pool[0] || (prompt ? { json: prompt, captionOnly: true } : null);
+    if (!cand && !imageUrl) return;
+    const ok = await applyPngCandidate(cand, imageUrl, seq, fromSocket);
+    if (cand || !ok || state.disposed || seq !== state.imageImportSeq) return;
     showToast(meta.size
-      ? "这张图里没找到生成用的提示词，已只把图片放进背景图1（当前画布按原图尺寸）"
-      : "这张图没有文件信息（被压缩工具抹掉了），只把图片放进背景图1");
+      ? "未找到生成用的提示词，只更新了「原图」行"
+      : "未读到图片文件信息，只更新了「原图」行");
   };
 
   // 「导入原图」输入口接的上游节点里选的那张图 → /view 地址候选（拿不到就返回空）
@@ -7986,15 +8179,14 @@ function setup(node) {
   // 读失败时把指纹清掉，下一帧还会再试，不会卡在「试过一次就永远不试」；
   // 每次请求带序号，上游又换图时旧请求的结果直接丢弃，避免把上一张图的数据贴上来。
   const syncImageImport = async () => {
+    if (state.disposed || state.editorOpen || state.cancelPalette) return;
     const files = upstreamImageFilesOf("导入原图");
     if (!files.keys.length) {
       if (state.imageImportSource) {
-        state.imageImportSource = "";
-        state.imageImportOk = false;
+        invalidateImageImport();
         state.imageStamp = "";
         state.imageStampUrl = "";
         state.imageStampAt = 0;
-        state.imageImportSeq = (state.imageImportSeq || 0) + 1;
         state.pngCandidates = [];
         state.pngImageUrl = "";
         syncLayoutSwitch();
@@ -8006,61 +8198,55 @@ function setup(node) {
       // 同名文件被覆盖：定期用「大小 / 修改时间 / 文件头」探一下，变了就重新导入
       if (state.imageImportBusy) return;
       if (Date.now() - (state.imageStampAt || 0) < IMAGE_STAMP_INTERVAL) return;
+      const checkSeq = state.imageImportSeq;
       state.imageImportBusy = true;
       try {
         const stamp = await stampOfUrl(state.imageStampUrl);
+        if (checkSeq !== state.imageImportSeq || state.disposed) return;
         state.imageStampAt = Date.now();
         if (stamp && state.imageStamp && stamp !== state.imageStamp) {
-          state.imageImportOk = false;
-          state.imageImportSource = "";
-          state.imageImportBusy = false;
+          imageCache.delete(state.imageStampUrl);
+          invalidateImageImport();
           // 交给下一帧按「新图」走正常导入流程
           return;
         }
         if (stamp && !state.imageStamp) state.imageStamp = stamp;
       } finally {
-        state.imageImportBusy = false;
+        if (checkSeq === state.imageImportSeq) state.imageImportBusy = false;
       }
       return;
     }
-    if (state.imageImportBusy) {
-      // 正在读上一张：记下新指纹，等它读完再补一次
-      state.imageImportAgain = true;
-      return;
-    }
+    // 同一张图的轮询不重复请求；换图则立即让旧请求失效，不等它回来再覆盖画布。
+    if (state.imageImportBusy && fingerprint === state.imageImportSource) return;
     const seq = (state.imageImportSeq || 0) + 1;
     state.imageImportSeq = seq;
     state.imageImportSource = fingerprint;
     state.imageImportOk = false;
     state.imageImportBusy = true;
-    state.imageImportAgain = false;
     try {
       const got = await fetchPngBuffer(files.urls);
-      if (seq !== state.imageImportSeq) return;
+      if (state.disposed || seq !== state.imageImportSeq) return;
       if (!got) {
         state.imageImportSource = "";
         showToast("导入原图：接进来的这张图读不出来（上游可能不是图像节点，或图片不在 input 目录）");
         return;
       }
+      const stamp = await stampOfUrl(got.url);
+      if (state.disposed || seq !== state.imageImportSeq || state.editorOpen || state.cancelPalette) return;
+      if (upstreamImageFilesOf("导入原图").keys.join("|") !== fingerprint) return;
       state.imageImportOk = true;
       state.imageStampUrl = got.url;
       state.imageBytes = Number(got.buffer?.byteLength) || 0;
-      state.imageStamp = await stampOfUrl(got.url);
+      state.imageStamp = stamp;
       state.imageStampAt = Date.now();
-      await runImageImport(got.buffer, got.url, pngBtn);
+      await runImageImport(got.buffer, got.url, pngBtn, seq, true);
     } catch (error) {
-      if (seq === state.imageImportSeq) state.imageImportSource = "";
+      if (state.disposed || seq !== state.imageImportSeq) return;
+      state.imageImportSource = "";
       console.warn("[MOSS YXBOX] 导入原图接口读取失败", error);
       showToast("导入原图：这张图读不出来");
     } finally {
-      if (seq === state.imageImportSeq) {
-        state.imageImportBusy = false;
-        if (state.imageImportAgain) {
-          state.imageImportAgain = false;
-          state.imageImportSource = "";
-          state.imageImportOk = false;
-        }
-      }
+      if (seq === state.imageImportSeq) state.imageImportBusy = false;
     }
   };
 
@@ -8085,9 +8271,6 @@ function setup(node) {
   });
 
   // ---------------------------------------------------------------- 导入 / 导出布局提示词
-  const captionWidget = () => widget("整体描述");
-  const readCaption = () => String(captionWidget()?.value ?? "");
-
   // 与 nodes.py 的 _boxes_to_regions / _norm_bbox / _compile_layout_local 逐行对应
   // 最终提示词 = 前置文字 + 布局 JSON + 后置文字（都为空时就是原来的样子）
   const composeFinalPrompt = (layout) => {
@@ -8125,17 +8308,18 @@ function setup(node) {
     if (!visible.length) return composeFinalPrompt(caption); // 没有框：后端就是原样输出描述
     const W = Math.max(1, S.width);
     const H = Math.max(1, S.height);
-    const grid = (value) => Math.max(0, Math.min(1000, Math.round(value * 1000)));
+    const grid = (value) => Math.max(0, Math.min(1000, roundHalfToEven(value * 1000)));
     // items 是「排后面的画在上层」，列表越靠上越上层，所以编译时倒序
     const items = [...visible].reverse().map((box) => {
       const y0 = grid(box.y / H);
       const x0 = grid(box.x / W);
-      const y1 = grid((box.y + box.h) / H);
-      const x1 = grid((box.x + box.w) / W);
+      const y1 = grid(box.y / H + box.h / H);
+      const x1 = grid(box.x / W + box.w / W);
       const label = box.type === "文字框" ? "text"
         : (box.type === "角色框" ? "character" : "object");
-      const item = { label, caption: box.desc || "" };
-      if (label === "text") item.text = box.text || "";
+      const saved = committedText(box);
+      const item = { label, caption: saved.desc || "" };
+      if (label === "text") item.text = saved.text || "";
       const palette = normalizePalette(box.palette);
       if (palette.length) item.palette = palette;
       item.bbox = [
@@ -8561,7 +8745,7 @@ function setup(node) {
     };
   };
 
-  const parseLayoutText = (raw) => {
+  const parseLayoutText = (raw, sourceImage = null) => {
     const text = stripCodeFence(raw);
     if (!text) return { error: "内容是空的，先粘贴一段布局内容" };
     const split = splitJsonOutside(text);
@@ -8606,6 +8790,11 @@ function setup(node) {
     // 来源尺寸：显式 width/height 优先；没有的话（比如只给 elements 的草稿）按所有 bbox 的最大范围推断
     let srcW = Math.round(Number(data.width) || Number(data.canvas?.width) || 0);
     let srcH = Math.round(Number(data.height) || Number(data.canvas?.height) || 0);
+    // 编译格式常不写宽高，中心像素偏移应以原图尺寸解码，不能按最外层框反推。
+    if (compiled && sourceImage) {
+      srcW ||= sourceImage.natW;
+      srcH ||= sourceImage.natH;
+    }
     // 空草稿也可能有整图色板；不要把一份含错误 bbox 的非空布局当成清空指令。
     if (!data.items.length && (summaryPalette.length || caption.trim())) {
       return { kind: "layout", width: srcW || S.width, height: srcH || S.height, boxes: [],
@@ -8742,9 +8931,7 @@ function setup(node) {
     if (wWidth) wWidth.value = clampSize(width);
     if (wHeight) wHeight.value = clampSize(height);
     applyCanvasSize(width, height, false);
-    if ((parsed.caption || !boxes.length) && captionWidget()) {
-      captionWidget().value = parsed.caption;
-    }
+    if (parsed.caption || !boxes.length) writeCaption(parsed.caption);
     // 前置 / 后置跟这份排版一起换（弹窗整段导入时同样按 JSON 区间切出来的那两段）
     setSideProse(parsed.prefix ?? "", parsed.suffix ?? "");
     applySideHeights();
@@ -8774,19 +8961,15 @@ function setup(node) {
   // 纯自然语言（没有 items）= 只要整体描述：把上一次 JSON 带进来的框和选择一起清掉，
   // 否则从「JSON 提示词」换成「普通提示词」时，画布上会残留上一份的框。
   const clearBoxesForCaption = (caption, summaryPalette) => {
-    const changed = S.boxes.length > 0 || S.selected.size > 0 || S.summaryPalette.length || summaryPalette?.length;
     S.summaryPalette = normalizePalette(summaryPalette);
     if (S.boxes.length) S.boxes = [];
     S.selected.clear();
-    const target = captionWidget();
-    if (target) target.value = caption ?? "";
-    if (changed || target) {
-      refreshRows();
-      layout();
-      commit();
-      paint();
-      node.graph?.setDirtyCanvas?.(true, true);
-    }
+    writeCaption(caption);
+    refreshRows();
+    layout();
+    commit();
+    paint();
+    node.graph?.setDirtyCanvas?.(true, true);
     return true;
   };
 
@@ -9015,7 +9198,7 @@ function setup(node) {
       const canvasData = jsonSlice(canvasWidget.value);
       if (Array.isArray(canvasData?.boxes) && (canvasData.boxes.length || readSummaryPalette(canvasData).length)) {
         const captionOfOrigin = (origin?.widgets || []).find((item) =>
-          String(item?.name || "") === "整体描述" && typeof item?.value === "string");
+          ["整体描述", "画面描述"].includes(item?.name) && typeof item?.value === "string");
         if (captionOfOrigin && captionOfOrigin.value.trim() && !canvasData.caption) {
           canvasData.caption = captionOfOrigin.value;
         }
@@ -9066,8 +9249,8 @@ function setup(node) {
   };
 
   // 和 openImport 走同一个解析器；区别是这里按「当前画布」等比缩放，不反过来改画布尺寸
-  const applyLayoutText = (text) => {
-    const parsed = parseLayoutText(text);
+  const applyLayoutText = (text, bg = null) => {
+    const parsed = parseLayoutText(text, bg);
     if (parsed.error) {
       console.warn("[MOSS YXBOX] 布局提示词导入失败：", parsed.error);
       return false;
@@ -9081,23 +9264,23 @@ function setup(node) {
     }
     const srcW = Math.max(1, Number(parsed.width) || S.width);
     const srcH = Math.max(1, Number(parsed.height) || S.height);
-    const sx = S.width / srcW;
-    const sy = S.height / srcH;
+    const rect = bg?.image
+      ? fittedImageRect(bg.image, bg.x, bg.y, bg.w, bg.h, wFit?.value)
+      : { x: 0, y: 0, w: S.width, h: S.height };
+    const sx = rect.w / srcW;
+    const sy = rect.h / srcH;
     const boxes = parsed.boxes.map((box) => {
-      let x = Math.round(box.x * sx);
-      let y = Math.round(box.y * sy);
-      let w = Math.max(8, Math.round(box.w * sx));
-      let h = Math.max(8, Math.round(box.h * sy));
-      x = Math.max(0, Math.min(Math.max(0, S.width - 8), x));
-      y = Math.max(0, Math.min(Math.max(0, S.height - 8), y));
-      w = Math.max(8, Math.min(w, S.width - x));
-      h = Math.max(8, Math.min(h, S.height - y));
+      const left = Math.round(rect.x + box.x * sx);
+      const top = Math.round(rect.y + box.y * sy);
+      const x = clamp(left, 0, Math.max(0, S.width - 8));
+      const y = clamp(top, 0, Math.max(0, S.height - 8));
+      // 只对随图导入的框扣除裁掉的部分，不改变独立布局输入的边界处理。
+      const w = clamp(Math.round(box.w * sx) + (bg ? Math.min(0, left) : 0), 8, S.width - x);
+      const h = clamp(Math.round(box.h * sy) + (bg ? Math.min(0, top) : 0), 8, S.height - y);
       return { ...box, x, y, w, h };
     });
     S.summaryPalette = normalizePalette(parsed.summaryPalette);
-    if ((parsed.caption || !boxes.length) && captionWidget()) {
-      captionWidget().value = parsed.caption;
-    }
+    if (parsed.caption || !boxes.length) writeCaption(parsed.caption);
     // items 是「从背景到前景」，列表越靠上越上层，所以倒过来放
     S.boxes = boxes.reverse().map((box) => ({
       type: box.type,
@@ -9125,13 +9308,12 @@ function setup(node) {
 
   // 上游文本被清空 → 画布回到「什么都没画」的初始状态（框、选择、描述一起清掉）
   const clearFromSocket = () => {
-    if (!S.boxes.length && !S.summaryPalette.length && !String(captionWidget()?.value ?? "").trim()
+    if (!S.boxes.length && !S.summaryPalette.length && !readCaption().trim()
       && !String(state.prefix || "").trim() && !String(state.suffix || "").trim()) return;
     S.summaryPalette = [];
     S.boxes = [];
     S.selected.clear();
-    const target = captionWidget();
-    if (target) target.value = "";
+    writeCaption("");
     // 上游文本被清空：前置 / 后置也一起清掉，不留下上一份内容的残渣
     setSideProse("", "");
     refreshRows();
@@ -9152,7 +9334,7 @@ function setup(node) {
   let lastTextOrigin = { reason: "", label: "", type: "" };
   const syncLayoutSocket = () => {
     // 连接变化和 executed 事件也会直接调用这里；编辑结束后下一轮自动同步。
-    if (state.editorOpen || state.cancelPalette) return;
+    if (state.disposed || state.editorOpen || state.cancelPalette) return;
     // 先清掉旧工作流留下的重复槽位，保证下面拿到的是真正接着线的那一个
     normalizeLayoutInputs();
     const slot = layoutSlot();
@@ -9226,10 +9408,11 @@ function setup(node) {
     state.executing = Boolean(event?.detail);
   };
   const socketEvents = app.api || window.comfyAPI?.api?.api || null;
+  const onExecutionEnd = () => { state.executing = false; };
   socketEvents?.addEventListener?.("executed", onUpstreamExecuted);
   socketEvents?.addEventListener?.("executing", onExecutionState);
-  socketEvents?.addEventListener?.("execution_interrupted", () => { state.executing = false; });
-  socketEvents?.addEventListener?.("execution_error", () => { state.executing = false; });
+  socketEvents?.addEventListener?.("execution_interrupted", onExecutionEnd);
+  socketEvents?.addEventListener?.("execution_error", onExecutionEnd);
 
   // ---------------------------------------------------------------- 预设（保存 / 管理 / 加载）
   const PRESET_KEY = "moss-yxbox-presets-v1";
@@ -9241,45 +9424,48 @@ function setup(node) {
   let storeDirPath = "";
   let presetPutTimer = 0;
   let presetStorePromise = null;
-  const serverStoreGet = async (name) => {
+  let presetStoreLoaded = false;
+  let presetStoreDirty = false;
+  const serverStoreGet = async (name, strict = false) => {
     try {
-      const api = globalThis.api;
-      const res = api && api.fetchApi ? await api.fetchApi(STORE_URL(name), { cache: "no-store" }) : null;
-      if (!res || !res.ok) return null;
+      const api = app.api || globalThis.api;
+      const res = api?.fetchApi ? await api.fetchApi(STORE_URL(name), { cache: "no-store" }) : await fetch(STORE_URL(name), { cache: "no-store" });
+      if (!res.ok) throw new Error(`${name}：HTTP ${res.status}`);
       const body = await res.json();
       if (body && body.ok) {
         if (body.dir) {
           storeDirPath = String(body.dir);
           state.storeDir = storeDirPath;
         }
-        return body.data || null;
+        return body.data ?? null;
       }
-    } catch (_error) {
-      // 没有后端存档接口（旧版本/纯前端环境）就退回 localStorage
+      throw new Error(`${name}：存档响应无效`);
+    } catch (error) {
+      if (strict) throw error;
     }
-    return null;
+    return undefined; // 读取失败不能当成“首次使用、没有存档”。
   };
   const serverStorePut = async (name, data) => {
     try {
-      const api = globalThis.api;
-      if (!api || !api.fetchApi) return false;
-      const res = await api.fetchApi(STORE_URL(name), {
+      const api = app.api || globalThis.api;
+      const init = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ data }),
-      });
-      return Boolean(res && res.ok);
+      };
+      const res = api?.fetchApi ? await api.fetchApi(STORE_URL(name), init) : await fetch(STORE_URL(name), init);
+      return res.ok && (await res.json()).ok === true;
     } catch (_error) {
       return false;
     }
   };
   // 读某一类存档（设置页的导出/备份用；直接走后端接口，不读内存缓存）
-  const storeCacheGet = (name) => serverStoreGet(name);
+  const storeCacheGet = (name) => serverStoreGet(name, true);
   const queuePresetPut = () => {
     if (presetPutTimer) clearTimeout(presetPutTimer);
     presetPutTimer = setTimeout(() => {
       presetPutTimer = 0;
-      if (storeCache.presets) serverStorePut("presets", storeCache.presets);
+      if (presetStoreLoaded && storeCache.presets) serverStorePut("presets", storeCache.presets);
     }, 250);
   };
   const readStoreFromLocal = () => {
@@ -9301,6 +9487,7 @@ function setup(node) {
   };
   const writeStore = (store) => {
     storeCache.presets = store;
+    presetStoreDirty = true;
     try {
       window.localStorage?.setItem(PRESET_KEY, JSON.stringify(store));
     } catch (error) {
@@ -9314,6 +9501,16 @@ function setup(node) {
     if (presetStorePromise) return presetStorePromise;
     presetStorePromise = (async () => {
       const remote = await serverStoreGet("presets");
+      if (remote === undefined) {
+        if (!storeCache.presets) storeCache.presets = readStoreFromLocal();
+        return storeCache.presets;
+      }
+      presetStoreLoaded = true;
+      if (presetStoreDirty && storeCache.presets) {
+        await serverStorePut("presets", storeCache.presets);
+        presetStoreDirty = false;
+        return storeCache.presets;
+      }
       if (remote && Array.isArray(remote.folders) && Array.isArray(remote.items)) {
         storeCache.presets = { version: 1, folders: remote.folders, items: remote.items };
         try {
@@ -9326,12 +9523,14 @@ function setup(node) {
       const local = readStoreFromLocal();
       if (local.items.length || local.folders.length) {
         storeCache.presets = local;
-        const ok = await serverStorePut("presets", local);
+        const ok = remote === null && await serverStorePut("presets", local);
+        if (ok) presetStoreDirty = false;
         if (ok) {
           const tip = `已把 ${local.items.length} 个旧预设迁移到用户目录`;
           if (state.showToast) state.showToast(tip);
         }
       }
+      if (!storeCache.presets) storeCache.presets = local;
       return storeCache.presets;
     })();
     return presetStorePromise;
@@ -9354,7 +9553,7 @@ function setup(node) {
     }
     let canvas = { boxes: [], bgs: [] };
     try {
-      canvas = JSON.parse(serialize());
+      canvas = JSON.parse(serialize(false)); // 载入预设不切换当前节点的显示档位
     } catch (_error) {
       canvas = { boxes: [], bgs: [] };
     }
@@ -10008,6 +10207,13 @@ function setup(node) {
     const data = __yxPerf();
     if (!globalThis.__yxGeoProbe) {
       const probe = (globalThis.__yxGeoProbe = { installed: true });
+      const cleanup = [];
+      probe.release = () => {
+        for (const undo of cleanup) {
+          try { undo(); } catch (_error) { /* 其它扩展可能接管了该属性 */ }
+        }
+        if (globalThis.__yxGeoProbe === probe) delete globalThis.__yxGeoProbe;
+      };
       const bump = (self) => {
         const d = globalThis.__yxPerfData;
         if (!d) return;
@@ -10018,10 +10224,10 @@ function setup(node) {
         try {
           const desc = Object.getOwnPropertyDescriptor(proto, name);
           if (!desc || typeof desc.get !== "function") return;
-          Object.defineProperty(proto, name, {
-            configurable: true,
-            enumerable: desc.enumerable,
-            get() { bump(this && this.__yxOwn); return desc.get.call(this); },
+          const get = function () { bump(this && this.__yxOwn); return desc.get.call(this); };
+          Object.defineProperty(proto, name, { ...desc, get });
+          cleanup.push(() => {
+            if (Object.getOwnPropertyDescriptor(proto, name)?.get === get) Object.defineProperty(proto, name, desc);
           });
         } catch (_error) { /* 忽略 */ }
       };
@@ -10033,7 +10239,11 @@ function setup(node) {
         const proto = globalThis.Element?.prototype;
         const orig = proto?.getBoundingClientRect;
         if (typeof orig === "function") {
-          proto.getBoundingClientRect = function (...args) { bump(this && this.__yxOwn); return orig.apply(this, args); };
+          const wrapped = function (...args) { bump(this && this.__yxOwn); return orig.apply(this, args); };
+          proto.getBoundingClientRect = wrapped;
+          cleanup.push(() => {
+            if (proto.getBoundingClientRect === wrapped) proto.getBoundingClientRect = orig;
+          });
         }
       } catch (_error) { /* 忽略 */ }
       try {
@@ -10047,15 +10257,8 @@ function setup(node) {
             }
           });
           obs.observe({ entryTypes: ["longtask"] });
+          cleanup.push(() => obs.disconnect());
         }
-      } catch (_error) { /* 忽略 */ }
-      try {
-        const frame = () => {
-          const d = globalThis.__yxPerfData;
-          if (d) d.frames += 1;
-          globalThis.requestAnimationFrame(frame);
-        };
-        globalThis.requestAnimationFrame(frame);
       } catch (_error) { /* 忽略 */ }
     }
 
@@ -10069,7 +10272,13 @@ function setup(node) {
     state.yxPerf = data;
     globalThis.__yxSpans = globalThis.__yxSpans || [];
     if (!globalThis.__yxSpans.includes(perfSpan)) globalThis.__yxSpans.push(perfSpan);
-
+    if (!globalThis.__yxPerfFrame) {
+      const frame = () => {
+        if (globalThis.__yxPerfData) globalThis.__yxPerfData.frames += 1;
+        globalThis.__yxPerfFrame = requestAnimationFrame(frame);
+      };
+      globalThis.__yxPerfFrame = requestAnimationFrame(frame);
+    }
 
     if (!globalThis.__yxPerfTimer) {
       const base = (globalThis.__yxPerfBase = { geo: 0, own: 0, longMs: 0, longCount: 0, frames: 0 });
@@ -10354,7 +10563,7 @@ function setup(node) {
     bgList: () => S.bgs,
     bgInfo, bgTitleNote, dropBackground, useAsCanvas,
     boxList: () => S.boxes,
-    proseText: () => String(proseWidget?.value ?? ""),
+    proseText: readCaption,
     drawTag, itemColor, drawAxes, drawDiagonals,
     nextLabelNo, fillMissingNos,
     requiredNodeWidth, tableMinWidth, renumberZone, decorateNumHead,
@@ -10883,14 +11092,23 @@ const tagOverPayload = () => ({
 });
 
 const saveTagOver = () => {
-  serverStorePut("tags_custom", tagOverPayload()).catch(() => {});
+  if (!tagOver.loaded) {
+    showToast("标签库尚未读完，暂不覆盖现有存档");
+    return false;
+  }
+  serverStorePut("tags_custom", tagOverPayload()).then((ok) => {
+    if (!ok) showToast("标签库保存失败，请检查存档目录后重试");
+  });
   try { globalThis.__yxTagOverSnapshot = JSON.stringify(tagOverPayload()); } catch (error) { /* 忽略 */ }
+  return true;
 };
 
 const loadTagOver = () => {
   if (tagOver.loaded || tagOver.loading) return;
   tagOver.loading = true;
-  serverStoreGet("tags_custom")
+  tagOver.loadError = "";
+  renderTagLib();
+  serverStoreGet("tags_custom", true)
     .then((data) => {
       if (data && typeof data === "object") {
         if (Array.isArray(data.mine)) tagOver.mine = data.mine.map((x) => (typeof x === "string" ? { t: x, cn: "" } : { t: String((x && x.t) || ""), cn: String((x && x.cn) || "") })).filter((x) => x.t);
@@ -10905,12 +11123,16 @@ const loadTagOver = () => {
         if (Array.isArray(data.libs)) tagOver.libs = data.libs.map(libMigrate).filter(Boolean);
       }
     })
-    .catch(() => {})
     .then(() => {
       tagOver.loaded = true;
       tagOver.loading = false;
       tagLib.mine = tagOver.mine;
       tagLib.libs = tagOver.libs;
+      renderTagLib();
+    })
+    .catch((error) => {
+      tagOver.loading = false;
+      tagOver.loadError = String(error?.message || error || "读取失败");
       renderTagLib();
     });
 };
@@ -11215,6 +11437,7 @@ const editorInsertTag = (text) => {
   if (!dom) return;
   const key = dom.lastKey === "text" ? "text" : "desc";
   const area = dom.areas && dom.areas[key];
+  if (!editorState.active || editorState.active.lock?.[key] || area?.disabled) return;
   const old = String((area && area.value) || "");
   const selStart = area && typeof area.selectionStart === "number" ? area.selectionStart : old.length;
   const selEnd = area && typeof area.selectionEnd === "number" ? area.selectionEnd : old.length;
@@ -11227,13 +11450,11 @@ const editorInsertTag = (text) => {
     area.value = next;
     try { area.selectionStart = area.selectionEnd = before.length + insert.length; } catch (error) { /* 忽略 */ }
   }
-  editorWriteField(key, next);
-  editorSchedulePreview();
+  editorWriteField(key, next, true);
 };
 
 const tagLibInsert = (row) => {
   if (!row) return;
-  editorPushUndo();
   const text = row.kind === "chars" ? charInsertText(row) : String(row.tag || "");
   editorInsertTag(text);
 };
@@ -11417,10 +11638,9 @@ const tagLibFavHas = (row) => {
 const tagLibRemoveFav = (row) => {
   const key = String(row && row.key || "");
   const tag = String(row && row.tag || "");
-  const before = (tagOver.fav || []).length;
-  tagOver.fav = (tagOver.fav || []).filter((entry) => !((key && String(entry.key || "") === key) || (!key && String(entry.t || "") === tag)));
-  if ((tagOver.fav || []).length === before) return false;
+  if (!tagLibFavHas(row)) return false;
   editorPushUndo();
+  tagOver.fav = (tagOver.fav || []).filter((entry) => !((key && String(entry.key || "") === key) || (!key && String(entry.t || "") === tag)));
   saveTagOver();
   renderTagLib();
   return true;
@@ -11656,7 +11876,6 @@ const tagLibEditDialog = (row) => {
     const unpin = el("button", "yx-chip", "取消收藏");
     unpin.type = "button";
     unpin.addEventListener("click", () => {
-      editorPushUndo();
       tagLibRemoveFav(row);
       close();
       renderTagLib();
@@ -12312,8 +12531,10 @@ const renderTagLib = () => {
     : lib === "mine" || lib.startsWith("lib:")
       ? "搜索：英文 tag / 中文说明"
       : "搜索：英文 tag / 中文说明（当前分类内）";
-  const loading = (lib === "tags" && tagLib.tagsLoading) || (lib === "chars" && tagLib.charsLoading);
-  const err = (lib === "tags" && tagLib.tagsError) || (lib === "chars" && tagLib.charsError) || tagLib.error;
+  const loading = (lib === "tags" && tagLib.tagsLoading) || (lib === "chars" && tagLib.charsLoading)
+    || ((lib === "mine" || lib.startsWith("lib:")) && tagOver.loading);
+  const err = (lib === "tags" && tagLib.tagsError) || (lib === "chars" && tagLib.charsError)
+    || ((lib === "mine" || lib.startsWith("lib:")) && tagOver.loadError) || tagLib.error;
   if (loading) {
     dom.lv1.textContent = "";
     dom.lv2.textContent = "";
@@ -12328,6 +12549,12 @@ const renderTagLib = () => {
     dom.cards.textContent = "";
     dom.foot.textContent = "";
     dom.cards.appendChild(el("div", "yx-tag-empty", err));
+    if ((lib === "mine" || lib.startsWith("lib:")) && tagOver.loadError) {
+      const retry = el("button", "yx-chip", "重新读取");
+      retry.type = "button";
+      retry.addEventListener("click", loadTagOver);
+      dom.cards.appendChild(retry);
+    }
     return;
   }
   // 一级
@@ -12552,6 +12779,7 @@ const tagLibRefreshHeader = () => {
   const box = el("input", "");
   box.type = "checkbox";
   box.checked = !!previewStore.on;
+  box.disabled = !previewStore.loaded;
   box.addEventListener("change", () => {
     previewStore.on = !!box.checked;
     savePreviewStore();
@@ -12561,6 +12789,13 @@ const tagLibRefreshHeader = () => {
   pv.appendChild(el("span", "", "预览图"));
   pv.title = "打开后卡片上方显示预览图（你导入过的才有）";
   head.appendChild(pv);
+  if (previewStore.loadError) {
+    const retry = el("button", "yx-chip", "重读预览索引");
+    retry.type = "button";
+    retry.title = previewStore.loadError;
+    retry.addEventListener("click", loadPreviewStore);
+    head.appendChild(retry);
+  }
 };
 
 const tagLibPick = (id) => {
@@ -12657,16 +12892,25 @@ const buildTagLib = (host) => {
     return name ? "/moss_yxbox/preview/" + name + "?t=" + (previewStore.stamp || 0) : "";
   };
   const savePreviewStore = () => {
+    if (!previewStore.loaded) {
+      showToast("预览索引尚未读完，暂不覆盖现有存档");
+      return false;
+    }
     if (previewStore.putTimer) clearTimeout(previewStore.putTimer);
     previewStore.putTimer = setTimeout(() => {
       previewStore.putTimer = 0;
-      serverStorePut("preview_index", { v: 1, on: !!previewStore.on, tags: previewStore.map }).catch(() => {});
+      serverStorePut("preview_index", { v: 1, on: !!previewStore.on, tags: previewStore.map }).then((ok) => {
+        if (!ok) showToast("预览图索引保存失败，请检查存档目录后重试");
+      });
     }, 300);
+    return true;
   };
   const loadPreviewStore = () => {
     if (previewStore.loaded || previewStore.loading) return;
     previewStore.loading = true;
-    serverStoreGet("preview_index")
+    previewStore.loadError = "";
+    renderTagLib();
+    serverStoreGet("preview_index", true)
       .then((data) => {
         if (data && typeof data === "object") {
           previewStore.on = !!data.on;
@@ -12676,9 +12920,10 @@ const buildTagLib = (host) => {
         previewStore.loading = false;
         renderTagLib();
       })
-      .catch(() => {
-        previewStore.loaded = true;
+      .catch((error) => {
+        previewStore.loadError = String(error?.message || error || "读取失败");
         previewStore.loading = false;
+        renderTagLib();
       });
   };
   const previewPut = (name, dataUrl) => {
@@ -12760,7 +13005,7 @@ const buildTagLib = (host) => {
         const name = previewNameFor(tag);
         previewPut(name, dataUrl)
           .then((res) => {
-            if (res && res.ok === false) throw new Error("保存失败");
+            if (!res?.ok) throw new Error("保存失败");
             previewStore.map[String(tag)] = name;
             previewStore.stamp = Date.now();
             savePreviewStore();
@@ -12773,14 +13018,20 @@ const buildTagLib = (host) => {
     });
     input.click();
   };
-  const previewDeleteTag = (tag) => {
+  const previewDeleteTag = async (tag) => {
     const key = String(tag || "");
     const name = previewStore.map[key];
     if (!name) return;
+    try {
+      if (!(await previewRemove(name))?.ok) throw new Error("删除失败");
+    } catch (_error) {
+      showToast("预览图删除失败，未更改索引");
+      return;
+    }
+    if (previewStore.map[key] !== name) return;
     delete previewStore.map[key];
     previewStore.stamp = Date.now();
     savePreviewStore();
-    previewRemove(name).catch(() => {});
     if (previewStore.viewer) previewStore.viewer.style.display = "none";
     renderTagLib();
     showToast("已删除「" + key.slice(0, 24) + "」的预览图");
@@ -12882,8 +13133,8 @@ const renderStorageSettings = (host) => {
   const reloadBtn = el("button", "yx-chip", "重新读取");
   reloadBtn.type = "button";
   reloadBtn.addEventListener("click", () => {
-    storeCache.presets = null;
-    Promise.resolve(serverStoreGet("presets")).then(() => {
+    serverStoreGet("presets", true).then((data) => {
+      if (data && Array.isArray(data.items) && Array.isArray(data.folders)) storeCache.presets = data;
       pathBox.textContent = String(state.storeDir || storeDirPath || "（没读到）");
       showToast("已重新读取存档目录");
     }).catch(() => showToast("读取失败，看控制台"));
@@ -12906,13 +13157,14 @@ const renderStorageSettings = (host) => {
   saveDir.addEventListener("click", () => {
     const dir = String(dirInput.value || "").trim();
     Promise.resolve(serverStorePut("config", { dir }))
-      .then(() => {
-        storeCache.presets = null;
-        return serverStoreGet("presets");
+      .then((ok) => {
+        if (!ok) throw new Error("存档目录未更改，请检查路径和写入权限");
+        return serverStoreGet("presets", true);
       })
-      .then(() => {
+      .then((presets) => {
+        storeCache.presets = presets || { version: 1, folders: [], items: [] };
         pathBox.textContent = String(state.storeDir || storeDirPath || "（没读到）");
-        showToast(dir ? "存档路径已改为：" + dir : "已改回默认存档路径");
+        showToast("存档路径已保存，请刷新页面以加载该目录的编辑库");
       })
       .catch((error) => showToast("保存失败：" + String((error && error.message) || error).slice(0, 90)));
   });
@@ -12931,7 +13183,7 @@ const renderStorageSettings = (host) => {
   const names = ["presets", "editor", "tags_custom", "preview_index", "config"];
   const exportBtn = el("button", "yx-chip", "导出全部存档");
   exportBtn.type = "button";
-  exportBtn.title = "把预设、编辑库偏好、自定义 tag、AI 配置、预览图索引、存档设置打包成一个 JSON 下载";
+  exportBtn.title = "导出预设、编辑库偏好、自定义标签、预览图索引和存档设置；不含图片文件";
   exportBtn.addEventListener("click", async () => {
     try {
       const pack = { v: 1, at: new Date().toISOString(), items: {} };
@@ -12964,23 +13216,19 @@ const renderStorageSettings = (host) => {
       const file = inp.files && inp.files[0];
       if (!file) return;
       try {
-        const text = await new Promise((resolve) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(String(reader.result || ""));
-          reader.readAsText(file);
-        });
-        const pack = JSON.parse(text);
+        const pack = JSON.parse((await file.text()).replace(/^\uFEFF/, ""));
         const items = pack && pack.items ? pack.items : null;
-        if (!items) throw new Error("不是本插件导出的备份文件");
+        if (!items || typeof items !== "object" || Array.isArray(items) || !names.some(key => Object.hasOwn(items, key))) throw new Error("不是本插件导出的备份文件");
         let count = 0;
-        for (const name of names) {
-          if (!(name in items)) continue;
-          await serverStorePut(name, items[name]);
+        // 先确定目标目录，否则恢复的数据会留在旧目录，切换后看似丢失。
+        for (const name of ["config", ...names.filter(key => key !== "config")]) {
+          if (!Object.hasOwn(items, name)) continue;
+          if (!await serverStorePut(name, items[name])) throw new Error(`${name} 写入失败（已写入 ${count} 份，后续未执行）`);
           count += 1;
         }
-        storeCache.presets = null;
+        if (items.presets) storeCache.presets = items.presets;
         pathBox.textContent = String(state.storeDir || storeDirPath || "（没读到）");
-        if (tagLibOver.loaded) { tagLibOver.loaded = false; loadMine(); }
+        if (tagOver.loaded && items.tags_custom) { tagOver.loaded = false; loadMine(); }
         showToast("已导入 " + count + " 份存档（重开编辑库 / 刷新页面后生效）");
       } catch (error) {
         showToast("导入失败：" + String((error && error.message) || error).slice(0, 100));
@@ -13020,6 +13268,12 @@ const renderEditorSettings = () => {
       saveEditorPrefs();
     });
     mkCheck("在 Tag 列表里显示预览图（只显示你导入过的）", previewStore.on, (event) => {
+      if (!previewStore.loaded) {
+        event.target.checked = !!previewStore.on;
+        loadPreviewStore();
+        showToast("正在读取预览索引，请稍后再试");
+        return;
+      }
       previewStore.on = !!event.target.checked;
       savePreviewStore();
       renderTagLib();
@@ -13088,13 +13342,13 @@ const openEditorSettings = () => {
 // ── 编辑库内的撤销 / 重做 + Tag 库备份与恢复 ────────────────────────────────
 const editorEditSnapshot = () => {
   const boxes = editorBoxes().map((box) => ({ id: boxKey(box), desc: String(box.desc || ""), text: String(box.text || "") }));
-  let tags = "{}";
-  try { tags = JSON.stringify(tagOverPayload()); } catch (error) { tags = "{}"; }
+  const tags = tagOver.loaded ? JSON.stringify(tagOverPayload()) : null;
   return { boxes, tags, palettes: new Map(state.paletteDrafts) };
 };
 
 const editorApplySnapshot = (snap) => {
   if (!snap) return;
+  editorState.lastUndoAt = 0;
   state.paletteDrafts = new Map(snap.palettes);
   const byId = new Map(editorBoxes().map((box) => [boxKey(box), box]));
   for (const item of snap.boxes || []) {
@@ -13103,19 +13357,23 @@ const editorApplySnapshot = (snap) => {
     box.desc = item.desc;
     box.text = item.text;
   }
-  try {
-    const data = JSON.parse(snap.tags || "{}");
+  // 仅文字或调色板的撤销不应把尚未加载的标签库写回空值。
+  if (snap.tags && snap.tags !== JSON.stringify(tagOverPayload())) {
+    const data = JSON.parse(snap.tags);
     tagOver.mine = Array.isArray(data.mine) ? data.mine : tagOver.mine;
+    tagOver.fav = Array.isArray(data.fav) ? data.fav : tagOver.fav;
     tagOver.libs = Array.isArray(data.libs) ? data.libs : tagOver.libs;
     tagOver.rename = data.rename && typeof data.rename === "object" ? data.rename : {};
     tagOver.removed = data.removed && typeof data.removed === "object" ? data.removed : {};
     tagOver.moved = data.moved && typeof data.moved === "object" ? data.moved : {};
     tagOver.added = data.added && typeof data.added === "object" ? data.added : {};
-  } catch (error) { /* 忽略 */ }
+    tagLib.mine = tagOver.mine;
+    tagLib.libs = tagOver.libs;
+    tagLibSel.clear();
+    saveTagOver();
+    renderTagLib();
+  }
   editorState.restoring = true;
-  try { tagLibSel.clear(); } catch (error) { /* 忽略 */ }
-  saveTagOver();
-  renderTagLib();
   editorLoadActive();
   editorSchedulePreview();
   editorState.restoring = false;
@@ -13126,7 +13384,7 @@ const editorPushUndo = () => {
   editorState.undo.push(editorEditSnapshot());
   if (editorState.undo.length > 60) editorState.undo.shift();
   editorState.redo.length = 0;
-  editorState.lastUndoAt = Date.now();
+  editorState.lastUndoAt = 0;
 };
 
 const editorUndo = () => {
@@ -13212,7 +13470,7 @@ const bkPutPreviewData = async (name, dataUrl) => {
   const res = (globalThis.api && typeof globalThis.api.fetchApi === "function")
     ? await globalThis.api.fetchApi("/moss_yxbox/preview/" + encodeURIComponent(name), { method: "POST", headers: { "Content-Type": "application/json" }, body })
     : await fetch("/moss_yxbox/preview/" + encodeURIComponent(name), { method: "POST", headers: { "Content-Type": "application/json" }, body });
-  return !!res;
+  return !!res?.ok;
 };
 // 整库快照：Tag 库的全部改动（库/分类/标签/收藏/改名/移动/删除）+ 预览图（dataURL 一起存）
 const bkMakeSnapshot = (withPreviews) => {
@@ -13226,7 +13484,7 @@ const bkMakeSnapshot = (withPreviews) => {
   // 预览图默认不进备份（一张 256px WebP 也有几十 KB，几千张就是几百 MB）；
   // 勾了「包含预览图」也只是写一份清单，图片由后端直接从 previews/ 拷进备份目录，不经过 HTTP body。
   if (withPreviews) {
-    const files = bkPreviewNames().filter((name, index, arr) => arr.indexOf(name) === index);
+    const files = [...new Set(bkPreviewNames())];
     if (files.length) snap.previewFiles = { folder: "previews", files };
   }
   return snap;
@@ -13251,7 +13509,7 @@ const renderBkList = () => {
     use.addEventListener("click", () => bkRestore(item.name));
     const del = el("button", "yx-chip", "删除");
     del.type = "button";
-    del.addEventListener("click", () => bkDelete(item.name));
+    del.addEventListener("click", () => del.__yxArmed ? del.__yxArmRun() : armConfirm(del, () => bkDelete(item.name), "确认删除"));
     line.appendChild(use);
     line.appendChild(del);
     dom.listEl.appendChild(line);
@@ -13259,46 +13517,45 @@ const renderBkList = () => {
 };
 
 const bkSave = async () => {
+  if (!tagOver.loaded || !previewStore.loaded) return showToast("标签库或预览索引尚未读好，请稍后再备份");
   let dir = String(tagBackupState.dirInput ? tagBackupState.dirInput.value : "").trim();
   if (!dir) {
     dir = defaultBackupDir();
     if (tagBackupState.dirInput) tagBackupState.dirInput.value = dir;
   }
+  const name = "moss_yxbox_tags_" + new Date().toISOString().replace(/\D/g, "") + ".json";
+  const snap = bkMakeSnapshot(!!tagBackupState.includePreviews);
   try {
-    const name = "moss_yxbox_tags_" + new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + ".json";
-    const include = !!tagBackupState.includePreviews;
-    const snap = await bkMakeSnapshot(include);
     if (snap.previewFiles) snap.previewFiles.folder = name + ".previews";
     const res = await bkPost(bkUrl("backup"), { dir, name, data: snap });
-    let copied = 0;
+    let imageNote = "";
     if (snap.previewFiles) {
       try {
         const cp = await bkPost(bkUrl("backup/previews"), { dir, name, names: snap.previewFiles.files });
-        copied = Number(cp && cp.count) || 0;
+        imageNote = `（预览图 ${Number(cp.count) || 0}/${snap.previewFiles.files.length} 张）`;
       } catch (error) {
-        showToast("备份已存下，但预览图拷贝失败：" + (error && error.message ? error.message : String(error)));
+        imageNote = "（预览图拷贝失败：" + error.message + "）";
       }
     }
     tagBackupState.dir = dir;
     if (!state.editorPrefs) state.editorPrefs = {};
     state.editorPrefs.bkDir = dir;
     saveEditorPrefs();
-    showToast(include ? "已备份到：" + res.path + "（预览图 " + copied + " 张）" : "已备份到：" + res.path);
     await bkRefreshList();
+    showToast("标签库已备份到：" + res.path + imageNote);
   } catch (error) {
     const msg = error && error.message ? error.message : String(error);
     try {
-      const fname = "moss_yxbox_tags_" + new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + ".json";
-      const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+      const blob = new Blob([JSON.stringify({ ...snap, previewFiles: null }, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = el("a");
       a.href = url;
-      a.download = fname;
+      a.download = name;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e2) { /* 忽略 */ } }, 4000);
-      showToast("写盘失败（" + msg + "），已改为下载到浏览器下载目录：" + fname);
+      showToast("写盘失败（" + msg + "），已改为下载标签库 JSON，不含预览图文件");
     } catch (e2) {
       showToast("备份失败：" + msg);
     }
@@ -13321,26 +13578,47 @@ const bkRefreshList = async () => {
 };
 
 const bkApplyPayload = async (data, opts) => {
+  if (!tagOver.loaded) {
+    showToast("标签库尚未读完，暂不恢复备份");
+    return false;
+  }
   if (!data || typeof data !== "object") {
     showToast("这个文件不是插件的 Tag 库备份");
-    return;
+    return false;
   }
   // v5 起备份是整库包裹（{v,tagOver,preview,images}）；v4 及更早是扁平的 tagOver。
   const wrap = data.tagOver && typeof data.tagOver === "object" ? data.tagOver : data;
+  const hasTagPayload = Array.isArray(wrap.mine) || Array.isArray(wrap.fav) || Array.isArray(wrap.libs)
+    || (wrap.rename && typeof wrap.rename === "object") || (wrap.removed && typeof wrap.removed === "object")
+    || (wrap.moved && typeof wrap.moved === "object") || (wrap.added && typeof wrap.added === "object");
+  if (!hasTagPayload || Array.isArray(wrap)) {
+    showToast("这个文件不是有效的 Tag 库备份，当前数据未改变");
+    return false;
+  }
+  const restoredTags = {
+    v: 4,
+    mine: Array.isArray(wrap.mine) ? wrap.mine : [],
+    fav: Array.isArray(wrap.fav) ? wrap.fav : [],
+    libs: Array.isArray(wrap.libs) ? wrap.libs.map(libMigrate).filter(Boolean) : [],
+    rename: wrap.rename && typeof wrap.rename === "object" ? wrap.rename : (wrap.renamed && typeof wrap.renamed === "object" ? wrap.renamed : {}),
+    removed: wrap.removed && typeof wrap.removed === "object" ? wrap.removed : {},
+    moved: wrap.moved && typeof wrap.moved === "object" ? wrap.moved : {},
+    added: wrap.added && typeof wrap.added === "object" ? wrap.added : {},
+  };
+  if (!await serverStorePut("tags_custom", restoredTags)) {
+    showToast("恢复失败：标签库写入失败，当前数据未改变");
+    return false;
+  }
   editorPushUndo();
-  tagOver.mine = Array.isArray(wrap.mine) ? wrap.mine : [];
-  tagOver.fav = Array.isArray(wrap.fav) ? wrap.fav : [];
-  tagOver.libs = Array.isArray(wrap.libs) ? wrap.libs.map(libMigrate).filter(Boolean) : [];
-  tagOver.rename = wrap.rename && typeof wrap.rename === "object" ? wrap.rename : (wrap.renamed && typeof wrap.renamed === "object" ? wrap.renamed : {});
-  tagOver.removed = wrap.removed && typeof wrap.removed === "object" ? wrap.removed : {};
-  tagOver.moved = wrap.moved && typeof wrap.moved === "object" ? wrap.moved : {};
-  tagOver.added = wrap.added && typeof wrap.added === "object" ? wrap.added : {};
-  saveTagOver();
+  Object.assign(tagOver, restoredTags);
+  tagLib.mine = tagOver.mine;
+  tagLib.libs = tagOver.libs;
 
   const images = data.images && typeof data.images === "object" ? data.images : null;
   const preview = data.preview && typeof data.preview === "object" ? data.preview : null;
   const files = data.previewFiles && Array.isArray(data.previewFiles.files) ? data.previewFiles.files : null;
   let restored = 0;
+  let imageError = "";
   if (files && files.length) {
     const baseDir = String((opts && opts.dir) || tagBackupState.dir || (tagBackupState.dirInput ? tagBackupState.dirInput.value : "") || "").trim().replace(/[\\/]+$/, "");
     const folder = String(data.previewFiles.folder || "").trim();
@@ -13349,9 +13627,10 @@ const bkApplyPayload = async (data, opts) => {
         const res = await bkPost(bkUrl("preview/restore"), { dir: baseDir + "/" + folder, names: files });
         restored = Number(res && res.count) || 0;
       } catch (error) {
-        showToast("恢复预览图失败：" + (error && error.message ? error.message : String(error)) + "（预览图目录可能没跟备份一起拷过来）");
+        imageError = "预览图恢复失败：" + (error && error.message ? error.message : String(error));
       }
-    }
+    } else imageError = "未找到预览图备份目录";
+    if (!imageError && restored < files.length) imageError = `预览图仅恢复 ${restored}/${files.length} 张`;
   }
   if (images) {
     for (const name of Object.keys(images)) {
@@ -13359,18 +13638,24 @@ const bkApplyPayload = async (data, opts) => {
       if (!/^data:image\//i.test(dataUrl)) continue;
       try {
         if (await bkPutPreviewData(name, dataUrl)) restored += 1;
-      } catch (error) { /* 单张失败不影响其它 */ }
+        else imageError = "部分预览图写入失败";
+      } catch (error) { imageError = "部分预览图写入失败"; }
     }
   }
   if (preview) {
-    previewStore.map = preview.map && typeof preview.map === "object" ? preview.map : {};
-    previewStore.on = !!preview.on;
-    previewStore.stamp = Date.now();
-    serverStorePut("preview_index", { v: 1, on: !!previewStore.on, tags: previewStore.map }).catch(() => {});
+    const map = preview.map && typeof preview.map === "object" ? preview.map : {};
+    if (await serverStorePut("preview_index", { v: 1, on: !!preview.on, tags: map })) {
+      previewStore.map = map;
+      previewStore.on = !!preview.on;
+      previewStore.stamp = Date.now();
+    } else {
+      imageError = "预览图索引写入失败";
+    }
   }
 
   renderTagLib();
-  showToast(restored ? "已从备份恢复（预览图 " + restored + " 张）" : "已从备份恢复");
+  showToast(imageError ? "标签库已恢复，" + imageError : (restored ? "已从备份恢复（预览图 " + restored + " 张）" : "已从备份恢复"));
+  return true;
 };
 
 const bkRestore = async (name) => {
@@ -13378,11 +13663,11 @@ const bkRestore = async (name) => {
   try {
     // 恢复前先把手上的状态存一份，万一后悔还能退回来
     try {
-      const before = "before_restore_" + new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + ".json";
+      const before = "before_restore_" + new Date().toISOString().replace(/\D/g, "") + ".json";
       await bkPost(bkUrl("backup"), { dir, name: before, data: await bkMakeSnapshot() });
     } catch (error) { /* 存不下也不挡恢复 */ }
     const res = await bkPost(bkUrl("backup/file", { dir, name }), undefined, "GET");
-    await bkApplyPayload(JSON.parse(String(res.data || "{}")), { dir });
+    if (!await bkApplyPayload(JSON.parse(String(res.data || "{}")), { dir })) throw new Error("备份内容无效");
     await bkRefreshList();
   } catch (error) {
     const msg = error && error.message ? error.message : String(error);
@@ -13412,7 +13697,7 @@ const bkImportDb = async (file, target) => {
     for (let i = 0; i < bytes.length; i += chunk) {
       binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
     }
-    const res = await bkPost("taglib/import", { name: file.name || "tags.db", data: btoa(binary) });
+    const res = await bkPost(bkUrl("taglib/import"), { name: file.name || "tags.db", data: btoa(binary) });
     const groups = Array.isArray(res.groups) ? res.groups : [];
     if (!groups.length) {
       showToast("这个文件里没有读到标签分类");
@@ -13462,7 +13747,11 @@ const bkImportJsonFile = (file) => {
   reader.onerror = () => showToast("读取文件失败");
   reader.onload = () => {
     try {
-      bkApplyPayload(JSON.parse(String(reader.result || "{}"))).catch(() => {});
+      bkApplyPayload(JSON.parse(String(reader.result || "{}"))).then((ok) => {
+        if (!ok) showToast("备份未应用，当前数据未改变");
+      }).catch((error) => {
+        showToast("恢复失败：" + String(error?.message || error || "未知错误").slice(0, 100));
+      });
     } catch (error) {
       showToast("这个文件不是有效的备份 JSON");
     }
@@ -13732,15 +14021,18 @@ const buildEditor = () => {
     const syncCheck = null;
     const revertBtn = el("button", "yx-chip yx-editor-btn", "还原");
     revertBtn.type = "button";
-    revertBtn.title = "把本次所有改动还原成打开编辑库之前的样子";
+    revertBtn.title = "还原本次文字、描述和调色板预览，不影响 Tag 库";
     revertBtn.addEventListener("click", () => {
+      if (state.cancelPalette && !state.cancelPalette.canSwitch()) return;
+      editorPushUndo();
+      state.paletteDrafts.clear();
       for (const item of editorState.snap || []) {
         item.box.desc = item.desc;
         item.box.text = item.text;
       }
       editorLoadActive();
       editorSchedulePreview();
-      showToast("已还原本次改动（还没应用）");
+      showToast("已还原文字、描述和调色板（还没应用）");
     });
     foot.appendChild(revertBtn);
     const cancelBtn = el("button", "yx-chip yx-editor-btn", "关闭不保存");
@@ -13834,24 +14126,26 @@ const buildEditor = () => {
       dom.textField.hint.textContent = "";
       return;
     }
-    dom.descField.area.disabled = false;
-    dom.textField.area.disabled = false;
-    const single = false;
+    dom.descField.area.disabled = !!box.lock?.desc;
+    dom.textField.area.disabled = !!box.lock?.text;
     dom.descField.area.value = String(box.desc || "");
     dom.textField.area.value = String(box.text || "");
-    const where = single ? `全部 ${editorState.checked.size} 个勾选对象` : `当前对象 ${itemLabel(box)}`;
-    dom.descField.hint.textContent = `改动写入：${where}`;
-    dom.textField.hint.textContent = `改动写入：${where}`;
+    const where = `改动写入：当前对象 ${itemLabel(box)}`;
+    dom.descField.hint.textContent = box.lock?.desc ? "描述已锁定" : where;
+    dom.textField.hint.textContent = box.lock?.text ? "文字已锁定" : where;
   };
 
-  const editorWriteField = (key, value) => {
-    if (editorState.open && !editorState.restoring && key !== undefined) {
-      const now = Date.now();
-      if (!editorState.lastUndoAt || now - editorState.lastUndoAt > 700) editorPushUndo();
-      else editorState.lastUndoAt = now;
-    }
-    const targets = editorState.active ? [editorState.active] : [];
-    for (const box of targets) box[key] = value;
+  const editorWriteField = (key, value, discrete = false) => {
+    const box = editorState.active;
+    if (!editorState.open || editorState.restoring || !box || !S.boxes.includes(box)
+      || !["desc", "text"].includes(key) || box.lock?.[key] || box[key] === value) return;
+    const now = Date.now();
+    if (discrete || editorState.lastBox !== box || editorState.lastField !== key
+      || !editorState.lastUndoAt || now - editorState.lastUndoAt > 700) editorPushUndo();
+    editorState.lastBox = box;
+    editorState.lastField = key;
+    editorState.lastUndoAt = discrete ? 0 : now;
+    box[key] = value;
     editorSchedulePreview();
   };
 
@@ -13867,19 +14161,7 @@ const buildEditor = () => {
   const editorPollSync = () => {
   if (!editorState.open || !editorState.dom) return;
   try {
-    const picked = editorBoxes().filter((box) => S.selected.has(box));
-    if (picked.length) {
-      const same = picked.length === editorState.checked.size && picked.every((box) => editorState.checked.has(box));
-      if (!same) {
-        editorState.checked = new Set(picked);
-        if (!editorState.checked.has(editorState.active)) editorState.active = picked[0];
-        const boxes = editorBoxes();
-        for (const box of boxes) box.__yxId = boxKey(box);
-        renderEditorObjects();
-        editorUpdateCount();
-        editorLoadActive();
-      }
-    }
+    editorSyncFromNode();
     const box = editorState.active;
     const areas = editorState.dom.areas || {};
     const desc = String(box && box.desc || "");
@@ -13914,35 +14196,47 @@ const editorSyncToNode = () => {
     if (!editorState.open || !editorState.dom || editorState.syncing) return;
     const boxes = editorBoxes();
     const picked = boxes.filter((box) => S.selected.has(box));
-    if (!picked.length) return;
+    const listChanged = boxes.length !== editorState.list?.length || boxes.some((box, i) => editorState.list[i] !== box);
+    if (listChanged) {
+      // 编辑库为非模态，打开期间也可能新建、排序或删除框。
+      for (const box of boxes) {
+        if (state.editorOriginals.has(box)) continue;
+        const item = { box, desc: box.desc, text: box.text };
+        state.editorOriginals.set(box, item);
+        editorState.snap.push(item);
+      }
+    }
     const same = picked.length === editorState.checked.size && picked.every((box) => editorState.checked.has(box));
-    if (same) return;
+    if (same && !listChanged) {
+      const active = editorState.active;
+      const dom = editorState.dom;
+      if (active && (dom.descField.area.disabled !== !!active.lock?.desc || dom.textField.area.disabled !== !!active.lock?.text)) editorLoadActive();
+      return;
+    }
     editorState.checked = new Set(picked);
-    if (!editorState.checked.has(editorState.active)) editorState.active = picked[0];
+    if (!editorState.checked.has(editorState.active)) editorState.active = picked[0] || null;
     renderEditorObjects();
     editorUpdateCount();
     editorLoadActive();
   };
 
   const editorNodeEdited = (box, field, value) => {
-    if (!editorState.open || !editorState.dom) return;
+    if (!editorState.open || !editorState.dom || !S.boxes.includes(box) || box.lock?.[field]) return;
     if (!editorState.checked.has(box)) {
+      if (!state.multi) editorState.checked.clear();
       editorState.checked.add(box);
+      editorState.active = box;
       editorUpdateCount();
       renderEditorObjects();
+      editorSyncToNode();
+      editorLoadActive();
     }
+    if (editorState.active !== box) editorSetActive(box);
+    editorWriteField(field, value);
     const dom = editorState.dom;
     if (field === "desc") dom.descField.area.value = String(value || "");
     else dom.textField.area.value = String(value || "");
-    if (!editorState.lastUndoAt || Date.now() - editorState.lastUndoAt > 700) {
-      editorPushUndo();
-      editorState.lastUndoAt = Date.now();
-    }
-    editorSchedulePreview();
   };
-
-  globalThis.__yxEditorSyncFromNode = editorSyncFromNode;
-  globalThis.__yxEditorNodeEdited = editorNodeEdited;
 
   const editorSetActive = (box) => {
     editorState.active = box || null;
@@ -13960,6 +14254,7 @@ const editorSyncToNode = () => {
     if (!dom) return;
     dom.objList.textContent = "";
     const boxes = editorBoxes();
+    editorState.list = boxes;
     if (!boxes.length) {
       dom.objList.appendChild(el("div", "yx-editor-empty", "还没有框，可以先编辑下方的整体调色板。"));
       return;
@@ -13974,6 +14269,7 @@ const editorSyncToNode = () => {
       check.addEventListener("change", () => {
         if (check.checked) editorState.checked.add(box);
         else editorState.checked.delete(box);
+        if (!editorState.checked.has(editorState.active)) editorSetActive(editorState.checked.values().next().value);
         editorUpdateCount();
         editorSyncToNode();
         editorLoadActive();
@@ -14085,6 +14381,7 @@ const editorSyncToNode = () => {
     const dom = buildEditor();
     state.paletteDrafts = new Map();
     editorState.snap = boxes.map((box) => ({ box, desc: box.desc, text: box.text }));
+    state.editorOriginals = new Map(editorState.snap.map(item => [item.box, item]));
     // 默认：节点上选中的框进编辑库；没选中就勾第一个（用户要求：不要一上来全勾）
     const picked = [];
     for (const box of S.selected) if (boxes.includes(box)) picked.push(box);
@@ -14121,8 +14418,12 @@ const editorSyncToNode = () => {
       editorState.timer = 0;
     }
     state.cancelPalette?.();
+    state.editorOriginals = null;
+    editorState.lastBox = null;
+    editorState.list = null;
     const changedBoxes = new Set();
     for (const item of editorState.snap || []) {
+      if (!S.boxes.includes(item.box)) continue;
       if (String(item.box.desc || "") !== String(item.desc || "")
         || String(item.box.text || "") !== String(item.text || "")) {
         changedBoxes.add(item.box);

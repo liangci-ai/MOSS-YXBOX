@@ -103,6 +103,19 @@ def _summary_palette(data):
     return _read_palette(data.get("summary"))
 
 
+def _box_visuals(item, *, canvas):
+    """与前端 readBoxColors 一致：旧画布才把首色迁移为框色；显式空值表示按类型。"""
+    palette = _read_palette(item)
+    color = item.get("displayColor")
+    if canvas and "displayColor" not in item and palette:
+        color = palette[0]
+    try:
+        number = int(item.get("no", 0)) if canvas else 0
+    except (TypeError, ValueError, OverflowError):
+        number = 0
+    return {"palette": palette, "displayColor": color, "no": number if 0 < number < 2**31 else 0}
+
+
 def _multiple(value):
     text = str(value or "").strip()
     if not text or text == "无":
@@ -115,8 +128,8 @@ def _multiple(value):
 
 def _round_nearest(value, multiple):
     if not multiple:
-        return int(round(value))
-    return max(multiple, int(round(value / multiple)) * multiple)
+        return math.floor(value + 0.5)
+    return max(multiple, math.floor(value / multiple + 0.5) * multiple)
 
 
 def _round_up(value, multiple):
@@ -148,13 +161,27 @@ def _font(size: int):
 # ---------------------------------------------------------------------------
 # 画布数据的解析
 # ---------------------------------------------------------------------------
+def _finite_rect(values):
+    # 容许框超出画布；拒绝非有限数及远超工作区的损坏坐标，避免预览阶段溢出。
+    return all(math.isfinite(v) and abs(v) <= 2 ** 31 - 1 for v in values)
+
+
+def _dim(value):
+    try:
+        return _clamp(int(float(value or 45)), 1, 100)
+    except (TypeError, ValueError, OverflowError):
+        return 45
+
+
 def _rect_of(item, default_w=0.0, default_h=0.0):
     try:
         x = float(item.get("x", 0))
         y = float(item.get("y", 0))
         w = float(item.get("w", item.get("width", default_w)))
         h = float(item.get("h", item.get("height", default_h)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not _finite_rect((x, y, w, h)):
         return None
     if w < 0:
         x, w = x + w, -w
@@ -164,7 +191,7 @@ def _rect_of(item, default_w=0.0, default_h=0.0):
 
 
 def _parse_canvas(raw):
-    """把隐藏参数「画布数据」解析成 (boxes, bgs, 宽, 高, 前置提示词, 后置提示词, 整图色板)。
+    """把隐藏参数「画布数据」解析成 (boxes, bgs, 宽, 高, 前置提示词, 后置提示词, 整图色板, 框内提示词显示模式)。
 
     坐标一律是像素、左上角原点（前端负责把它和左下角原点的显示坐标互换）。
     bgs 是背景图列表，顺序与输入顺序一致（背景图、背景图2…）。
@@ -179,19 +206,22 @@ def _parse_canvas(raw):
         data = {}
 
     boxes = []
-    for item in data.get("boxes") or []:
+    raw_boxes = data.get("boxes")
+    for item in raw_boxes if isinstance(raw_boxes, list) else []:
         if not isinstance(item, dict):
             continue
         rect = _rect_of(item)
         if rect is None:
             continue
         x, y, w, h = rect
+        if not w or not h:
+            continue
         boxes.append({
             "type": TYPE_ALIASES.get(str(item.get("type") or "").strip(), "物体框"),
             "x": x, "y": y, "w": w, "h": h,
             "text": str(item.get("text") or ""),
             "desc": str(item.get("desc") or ""),
-            "palette": _read_palette(item),
+            **_box_visuals(item, canvas=True),
             # 列表里的「眼睛」：隐藏的框不画进预览，也不参与布局提示词编译
             "hidden": bool(item.get("hidden")),
         })
@@ -214,7 +244,7 @@ def _parse_canvas(raw):
                 "x": x, "y": y, "w": w, "h": h,
                 "hidden": bool(item.get("hidden")),
                 # 压暗百分比：1~100，越大越暗；没存过按 45（和以前固定压暗的效果一致）
-                "dim": max(1, min(100, int(item.get("dim") or 45))),
+                "dim": _dim(item.get("dim")),
                 "lockedCanvas": bool(item.get("lockedCanvas")),
             })
     elif isinstance(data.get("bg"), dict):
@@ -240,7 +270,10 @@ def _parse_canvas(raw):
     suffix = data.get("suffix")
     prefix = prefix.strip() if isinstance(prefix, str) else ""
     suffix = suffix.strip() if isinstance(suffix, str) else ""
-    return boxes, bgs, canvas_w, canvas_h, prefix, suffix, _summary_palette(data)
+    mode = data.get("boxPromptMode")
+    if mode not in ("brief", "hidden"):
+        mode = "full"
+    return boxes, bgs, canvas_w, canvas_h, prefix, suffix, _summary_palette(data), mode
 
 
 def _boxes_to_regions(boxes, canvas_w, canvas_h):
@@ -308,17 +341,20 @@ def _scaled_size(bg_w, bg_h, ratio, basis, length):
         else:
             height = length
             width = height * ratio
-    return int(round(width)), int(round(height))
+    return math.floor(width + 0.5), math.floor(height + 0.5)
 
 
 def _canvas_size(mode, width, height, bg_w, bg_h, aspect, pw, ph, basis, length, multiple):
     """按模式算出画布尺寸（像素）。"""
-    if mode == MODE_IMAGE and bg_w > 0 and bg_h > 0:
+    has_image = bg_w > 0 and bg_h > 0
+    if mode == MODE_SOURCE and has_image:
+        tw, th = bg_w, bg_h
+    elif (mode == MODE_IMAGE or str(mode).startswith("按背景图")) and has_image:
         tw, th = _round_nearest(bg_w, multiple), _round_nearest(bg_h, multiple)
-    elif mode == MODE_SCALED and bg_w > 0 and bg_h > 0:
-        ratio = _aspect_ratio(aspect, pw, ph, bg_w, bg_h)
+    elif mode == MODE_SCALED and (has_image or basis != "不缩放"):
+        ratio = _aspect_ratio(aspect, pw, ph, bg_w or width, bg_h or height)
         tw, th = _scaled_size(bg_w, bg_h, ratio, basis, length)
-        tw, th = _round_nearest(tw, multiple), _round_nearest(th, multiple)
+        tw, th = _round_up(tw, multiple), _round_up(th, multiple)
     else:
         # 自定义尺寸：尊重用户输入，不再二次取整（前端输入框本身按倍数递增）
         tw, th = int(round(float(width or 1024))), int(round(float(height or 1024)))
@@ -335,6 +371,10 @@ def _bg_array(image):
     array = None
     if torch.is_tensor(image):
         try:
+            if not image.numel():
+                return None
+            if image.ndim == 4:
+                image = image[0]
             array = image.detach().float().cpu().numpy()
         except Exception:
             return None
@@ -343,6 +383,8 @@ def _bg_array(image):
             array = np.asarray(image, dtype=np.float32)
         except Exception:
             return None
+    if not array.size:
+        return None
     if array.ndim == 4:
         array = array[0]
     if array.ndim == 2:
@@ -353,7 +395,9 @@ def _bg_array(image):
         array = array[..., :3]
     if array.shape[-1] != 3:
         return None
-    return np.clip(array, 0.0, 1.0)
+    # fmax 同时将 NaN 当作 0，不在输入张量上原地截断。
+    result = np.fmax(array, 0.0)
+    return np.minimum(result, 1.0, out=result)
 
 
 def _fit_image(image, target_w, target_h, fit):
@@ -365,12 +409,10 @@ def _fit_image(image, target_w, target_h, fit):
     if fit == "填充":
         return image.resize((target_w, target_h), Image.LANCZOS)
     if fit == "裁切":
-        scale = max(target_w / iw, target_h / ih)
-        nw, nh = max(1, int(round(iw * scale))), max(1, int(round(ih * scale)))
-        resized = image.resize((nw, nh), Image.LANCZOS)
-        left = (nw - target_w) // 2
-        top = (nh - target_h) // 2
-        return resized.crop((left, top, left + target_w, top + target_h))
+        # 只缩放居中的源图区域，避免长条图先被放大到巨幅再裁剪。
+        scale = min(iw / target_w, ih / target_h)
+        dx, dy = max(0, (iw - target_w * scale) / 2), max(0, (ih - target_h * scale) / 2)
+        return image.resize((target_w, target_h), Image.LANCZOS, box=(dx, dy, iw - dx, ih - dy))
     # 留白 / 锁比例（锁比例时矩形本身已按原图比例缩放，等同留白，不会变形）
     scale = min(target_w / iw, target_h / ih)
     nw, nh = max(1, int(round(iw * scale))), max(1, int(round(ih * scale)))
@@ -396,7 +438,7 @@ def _bg_layers(bg_arrays, bg_entries, source_array=None):
         else:
             slot = entry.get("slot", index)
             if not isinstance(slot, int) or slot < 0 or slot >= len(bg_arrays):
-                slot = index
+                continue
             array = bg_arrays[slot] if 0 <= slot < len(bg_arrays) else None
         if array is None:
             continue
@@ -420,29 +462,30 @@ def _compose_backgrounds(bg_arrays, bg_entries, width, height, fit, source_array
             x, y, w, h = rect["x"], rect["y"], rect["w"], rect["h"]
         else:
             x, y, w, h = 0.0, 0.0, float(width), float(height)
-        image = Image.fromarray((array * 255.0).astype(np.uint8)).convert("RGB")
+        if x >= width or y >= height or x + w <= 0 or y + h <= 0:
+            continue
+        if w > 16384 or h > 16384:  # 与前端 MAX_SIZE 一致，不按损坏存档分配巨幅图像
+            continue
+        image = Image.fromarray((array * 255.0).astype(np.uint8))
         fitted = _fit_image(image, w, h, fit)
         # 每张背景图自己的「压暗百分比」：1~100，越大越暗（100 就是全黑）
-        try:
-            dim = max(1, min(100, int(rect.get("dim") or 45)))
-        except Exception:
-            dim = 45
-        if dim > 1:
-            shade = Image.new("RGB", fitted.size, (0, 0, 0))
-            fitted = Image.blend(fitted, shade, dim / 100.0)
+        dim = _dim(rect.get("dim"))
+        fitted = fitted.point([int(i * (100 - dim) / 100) for i in range(256)] * 3)
         canvas.paste(fitted, (int(round(x)), int(round(y))))
-    return np.asarray(canvas).astype(np.float32) / 255.0
+    result = np.asarray(canvas, dtype=np.float32)
+    result /= 255.0
+    return result
 
 
 # 画布数据里会变、但改了也不代表「用户动了画布」的字段：
 # 每次执行后 run() 都会把背景图另存成一个新的临时拷件，前端顺手把新地址写回存档，
 # 于是这串 JSON 每轮都不一样。要是把它一起算进 IS_CHANGED 的指纹，下游所有节点
 # （尤其是反推提示词节点）每轮都会因为「缓存签名变了」而重跑，固定种子也拦不住。
-_CANVAS_VOLATILE_KEYS = ("url", "background_images", "stamp", "temp", "displayColor")
+_CANVAS_VOLATILE_KEYS = ("url", "background_images", "stamp", "temp")
 
 
 def _stable_canvas_text(raw):
-    """剔除纯显示用的临时地址和边框色，保留影响出图的几何、文字与调色板。
+    """剔除临时地址。编号和框色会改变预览图，必须参与缓存判断。
 
     返回「标准化后的字符串」：同内容不同临时地址 → 同一个字符串 → 同一个指纹。
     解析不出来就原样返回（宁可多算一次，也不能让指纹退化）。
@@ -485,10 +528,12 @@ def _save_background(image):
         except Exception:
             return []
     else:
-        tensor = tensor.detach().float().cpu()
+        if not tensor.numel():
+            return []
+        tensor = (tensor[:1] if tensor.ndim == 4 else tensor).detach().float().cpu()
     if tensor.ndim == 3:
         tensor = tensor[None, ...]
-    if tensor.ndim != 4:
+    if tensor.ndim != 4 or not tensor.numel():
         return []
     try:
         import nodes as comfy_nodes
@@ -579,6 +624,9 @@ def _layout_items_of(data):
             value = summary.get(key)
             if isinstance(value, list):
                 return value
+    comp = data.get("compositional_deconstruction")
+    if isinstance(comp, dict) and isinstance(comp.get("elements"), list):
+        return comp["elements"]
     for key in ("elements", "boxes"):
         value = data.get(key)
         if isinstance(value, list):
@@ -586,16 +634,25 @@ def _layout_items_of(data):
     return []
 
 
-def _layout_item_rect(item, centered, src_w, src_h):
-    """返回布局坐标下的 (左, 上, 宽, 高)（左上角原点、像素），认不出来返回 None。"""
-    numbers = None
+def _layout_values(item):
+    """尺寸推断和实际导入共用相同的校验，坏框不参与计算。"""
     bbox = item.get("bbox")
-    if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
-        try:
-            numbers = [float(value) for value in bbox[:4]]
-        except (TypeError, ValueError):
-            numbers = None
-    if numbers is not None and centered:
+    try:
+        if isinstance(bbox, list) and len(bbox) == 4:
+            values = [float(value) for value in bbox]
+        else:
+            x, y = float(item.get("x")), float(item.get("y"))
+            values = [x, y, x + float(item.get("width", item.get("w"))), y + float(item.get("height", item.get("h")))]
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return values if _finite_rect(values) else None
+
+
+def _layout_item_rect(item, centered, src_w, src_h, bottom_left=False):
+    numbers = _layout_values(item)
+    if numbers is None:
+        return None
+    if centered:
         y1, x1, y2, x2 = numbers
         left, right = x1 + src_w / 2.0, x2 + src_w / 2.0
         top, bottom = y1 + src_h / 2.0, y2 + src_h / 2.0
@@ -604,20 +661,10 @@ def _layout_item_rect(item, centered, src_w, src_h):
         if bottom < top:
             top, bottom = bottom, top
         return left, top, right - left, bottom - top
-    if numbers is not None:
-        x1, y1, x2, y2 = numbers
-        left, right = min(x1, x2), max(x1, x2)
-        top, bottom = min(y1, y2), max(y1, y2)
-        return left, top, right - left, bottom - top
-    # 也认 x / y / width / height 直接写开的写法
-    try:
-        left = float(item.get("x"))
-        top = float(item.get("y"))
-        width = float(item.get("width", item.get("w")))
-        height = float(item.get("height", item.get("h")))
-    except (TypeError, ValueError):
-        return None
-    return left, top, width, height
+    x1, y1, x2, y2 = numbers
+    if bottom_left:
+        y1, y2 = src_h - y1, src_h - y2
+    return min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1)
 
 
 def _layout_from_text(text, canvas_w, canvas_h):
@@ -637,7 +684,7 @@ def _layout_from_text(text, canvas_w, canvas_h):
         return None
     summary = data.get("summary")
     caption = summary.get("caption") if isinstance(summary, dict) else None
-    caption = str(caption or data.get("caption") or "").strip()
+    caption = str(caption if caption is not None else data.get("caption") or data.get("high_level_description") or data.get("description") or "").strip()
     summary_palette = _summary_palette(data)
     items = _layout_items_of(data)
     if not items:
@@ -645,11 +692,17 @@ def _layout_from_text(text, canvas_w, canvas_h):
         if summary_palette or (isinstance(summary, dict) and caption):
             return caption, [], summary_palette
         return None
-    try:
-        src_w = float(data.get("width") or 0)
-        src_h = float(data.get("height") or 0)
-    except (TypeError, ValueError):
-        src_w = src_h = 0.0
+    legacy = data.get("canvas") if isinstance(data.get("canvas"), dict) else {}
+    bottom_left = not legacy and bool(re.search(r"bottom|下", str(data.get("bbox_origin") or ""), re.I))
+
+    def size(key):
+        try:
+            value = float(data.get(key) or legacy.get(key) or 0)
+            return math.floor(value + 0.5) if 0 < value <= 2 ** 31 - 1 else 0
+        except (TypeError, ValueError, OverflowError):
+            return 0
+
+    src_w, src_h = size("width"), size("height")
     space = str(data.get("bbox_coord_space") or "").strip().lower()
     fmt = str(data.get("bbox_format") or "").strip().lower()
     centered = fmt == "yxyx" or space in _LAYOUT_CENTER_SPACES
@@ -660,22 +713,9 @@ def _layout_from_text(text, canvas_w, canvas_h):
         for item in items:
             if not isinstance(item, dict):
                 continue
-            values = None
-            bbox = item.get("bbox")
-            if isinstance(bbox, (list, tuple)) and len(bbox) >= 4:
-                try:
-                    values = [float(value) for value in bbox[:4]]
-                except (TypeError, ValueError):
-                    values = None
+            values = _layout_values(item)
             if values is None:
-                try:
-                    bx = float(item.get("x"))
-                    by = float(item.get("y"))
-                    bw = float(item.get("width", item.get("w")))
-                    bh = float(item.get("height", item.get("h")))
-                except (TypeError, ValueError):
-                    continue
-                values = [bx, by, bx + bw, by + bh]
+                continue
             if centered:
                 max_x = max(max_x, abs(values[1]), abs(values[3]))
                 max_y = max(max_y, abs(values[0]), abs(values[2]))
@@ -697,14 +737,16 @@ def _layout_from_text(text, canvas_w, canvas_h):
     for item in items:
         if not isinstance(item, dict):
             continue
-        rect = _layout_item_rect(item, centered, src_w, src_h)
+        rect = _layout_item_rect(item, centered, src_w, src_h, bottom_left)
         if rect is None:
             continue
         left, top, w, h = rect
-        x = int(round(left * sx))
-        y = int(round(top * sy))
-        w = max(8, int(round(w * sx)))
-        h = max(8, int(round(h * sy)))
+        if w < 7.5 or h < 7.5:
+            continue
+        x = math.floor(math.floor(left + .5) * sx + .5)
+        y = math.floor(math.floor(top + .5) * sy + .5)
+        w = max(8, math.floor(math.floor(w + .5) * sx + .5))
+        h = max(8, math.floor(math.floor(h + .5) * sy + .5))
         x = max(0, min(max(0, canvas_w - 8), x))
         y = max(0, min(max(0, canvas_h - 8), y))
         w = max(8, min(w, canvas_w - x))
@@ -723,12 +765,13 @@ def _layout_from_text(text, canvas_w, canvas_h):
             "x": x, "y": y, "w": w, "h": h,
             "text": str(text_value or ""),
             "desc": str(item.get("caption") or item.get("desc") or ""),
-            "palette": _read_palette(item),
+            **_box_visuals(item, canvas=items is data.get("boxes")),
             "hidden": bool(item.get("hidden")),
         })
     if not boxes:
         return None
-    boxes.reverse()
+    if items is not data.get("boxes"):
+        boxes.reverse()
     return caption, boxes, summary_palette
 
 
@@ -870,70 +913,130 @@ def _layout_draft(caption, regions, width, height, summary_palette=None):
 # ---------------------------------------------------------------------------
 # 预览图
 # ---------------------------------------------------------------------------
-def _preview(regions, width, height, background=None):
-    """优先用官方 render_preview，保证预览样式与官方一致。"""
-    render_regions = []
-    for region in regions:
-        item = dict(region)
-        item["type"] = "text" if region.get("type") == "text" else "obj"
-        render_regions.append(item)
-
-    # 官方预览的色带只画前五色。长色板使用本地绘制，预览不漏色。
-    if any(len(region.get("palette") or []) > 5 for region in render_regions):
-        return _preview_local(render_regions, width, height, background)
-
-    try:
-        from comfy_extras import nodes_bounding_boxes as official
-
-        # 官方预览用 Pillow 默认字体（不含中文），会把中文描述画成方块。
-        # 这里只在本次调用期间临时换成中文可用字体，调用结束立刻还原，
-        # 不改动任何官方文件。
-        original_font = getattr(official, "_font", None)
-        try:
-            official._font = _font
-            return official.render_preview(render_regions, width, height, background)
-        finally:
-            if original_font is not None:
-                official._font = original_font
-    except Exception:
-        pass
-    return _preview_local(render_regions, width, height, background)
+# 与前端 TYPE_COLOR 一致。框色、编号只给预览使用，不经过元素或提示词编译器。
+_BOX_COLORS = {"物体框": (78, 161, 255), "文字框": (255, 209, 102), "角色框": (61, 220, 151)}
 
 
-def _preview_local(regions, width, height, bg_np=None):
+def _preview_boxes(boxes):
+    # 与 fillMissingNos 一致：先保留全部已有编号，从底层向上补缺，再跳过隐藏框。
+    used = {box["no"] for box in boxes if box["no"]}
+    next_no = 1
+    for box in reversed(boxes):
+        number = box["no"]
+        if not number:
+            while next_no in used:
+                next_no += 1
+            number = next_no
+            next_no += 1
+        if not box.get("hidden"):
+            yield box, f"{number:02d}", _hex_rgb(box["displayColor"]) or _BOX_COLORS[box["type"]]
+
+
+def _preview_lines(draw, text, font, width):
+    # 按实际字宽换行，中文或长单词也不能溢出、盖住相邻框的编号。
+    for line in text.splitlines():
+        if not line:
+            yield ""
+        while line:
+            lo, hi = 0, min(len(line), width)
+            while lo < hi:
+                mid = (lo + hi + 1) // 2
+                if draw.textlength(line[:mid], font=font) <= width:
+                    lo = mid
+                else:
+                    hi = mid - 1
+            if not lo:
+                break
+            if lo < len(line) and not line[lo].isspace():
+                lo = line.rfind(" ", 1, lo) if " " in line[1:lo] else lo
+            yield line[:lo]
+            line = line[lo:].lstrip()
+
+
+def _brief_excerpt(draw, text, font, limit):
+    """最多一行，按预览图自身的可用像素和字体截短。"""
+    text = " ".join(text.split())
+    if len(text) <= 32 and draw.textlength(text, font=font) <= limit:
+        return text
+    lo, hi = 0, min(32, len(text))
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if draw.textlength(text[:mid] + "…", font=font) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    line = text[:lo].rstrip()
+    space = line.rfind(" ")
+    if space >= len(line) * .65 and re.match(r"[a-zA-Z]", text[lo:lo + 1]):
+        line = line[:space]
+    return line + "…"
+
+
+def _preview(boxes, width, height, background=None, prompt_mode="full"):
+    """官方预览按数组下标和调色板首色绘制；这里直接使用画布的图层、编号与框色。"""
     scale = min(1024 / max(width, 1), 1024 / max(height, 1), 1.0)
-    out_w = max(64, int(round(width * scale)))
-    out_h = max(64, int(round(height * scale)))
+    out_w = max(1, round(width * scale))
+    out_h = max(1, round(height * scale))
 
-    if bg_np is not None:
+    if background is not None:
         # 压暗已经在 _compose_backgrounds 里按每张背景图自己的百分比做过了，这里不再重复压暗
-        image = Image.fromarray((bg_np * 255).astype(np.uint8)).convert("RGB").resize((out_w, out_h))
+        image = Image.fromarray((background * 255).astype(np.uint8)).resize((out_w, out_h))
     else:
         image = Image.new("RGB", (out_w, out_h), (24, 24, 27))
 
     draw = ImageDraw.Draw(image, "RGBA")
-    for index, region in enumerate(regions):
-        x0 = region["x"] * out_w
-        y0 = region["y"] * out_h
-        x1 = (region["x"] + region["w"]) * out_w
-        y1 = (region["y"] + region["h"]) * out_h
-        color = (255, 209, 102) if region.get("type") == "text" else (78, 161, 255)
-        draw.rectangle([x0, y0, x1, y1], outline=color, width=2)
-        label = f"{index + 1:02d}"
-        font = _font(12)
-        draw.rectangle([x0, y0, x0 + 8 + len(label) * 8, y0 + 16], fill=color)
-        draw.text((x0 + 4, y0 + 2), label, fill=(20, 20, 24), font=font)
-        desc = (region.get("desc") or "").strip()
-        if desc:
-            draw.text((x0 + 4, y0 + 19), desc[:40], fill=(235, 235, 235), font=_font(11))
-        palette = region.get("palette") or []
-        if palette:
-            bar_w = (x1 - x0) / max(len(palette), 1)
-            for i, hex_color in enumerate(palette):
-                rgb = _hex_rgb(hex_color)
-                if not rgb:
-                    continue
-                draw.rectangle([x0 + i * bar_w, y0, x0 + (i + 1) * bar_w, y0 + 4], fill=rgb)
+    sx, sy = out_w / width, out_h / height
+    tag_font = _font(14)
+    font = _font(12)
+    for box, label, color in _preview_boxes(boxes):
+        x0, y0 = round(box["x"] * sx), round(box["y"] * sy)
+        x1, y1 = round((box["x"] + box["w"]) * sx), round((box["y"] + box["h"]) * sy)
+        if x1 <= 0 or y1 <= 0 or x0 >= out_w or y0 >= out_h:
+            continue
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(out_w, max(x0 + 1, x1)), min(out_h, max(y0 + 1, y1))
+        w, h = x1 - x0, y1 - y0
+        draw.rectangle((x0, y0, x1 - 1, y1 - 1), fill=(*color, 31), outline=color, width=2)
+
+        tag_w = math.ceil(draw.textlength(label, font=tag_font)) + 10
+        tx, ty = min(x0, max(0, out_w - tag_w)), min(y0, max(0, out_h - 20))
+        draw.rectangle((tx, ty, tx + tag_w - 1, ty + 19), fill=color)
+        r, g, b = color
+        ink = (13, 14, 18) if 299 * r + 587 * g + 114 * b >= 128000 else (255, 255, 255)
+        draw.text((tx + 5, ty + 2), label, fill=ink, font=tag_font)
+
+        # 只改变绘图，不剪短或清空传给布局编译器的文字、描述。
+        text = box["text"] if box["type"] == "文字框" else ""
+        if prompt_mode == "brief":
+            source = text if text.strip() else box["desc"]
+            below = w - tag_w < 58 and h >= 40
+            dx = 2 if below else tag_w
+            dy = 20 if below else 4  # 与画布一样，在框线和调色板色条下方绘制
+            limit = min(132, w - dx - 10)
+            if source and limit >= 12 and h - dy >= 16:
+                line = _brief_excerpt(draw, source, font, limit)
+                length = math.ceil(draw.textlength(line, font=font))
+                if line and length <= limit:
+                    x, y = x0 + dx, y0 + dy
+                    draw.rectangle((x, y, x + length + 7, y + 15), fill=(12, 16, 24, 199))
+                    draw.text((x + 4, y), line, fill=(240, 243, 250), font=font)
+        elif prompt_mode == "full" and w > 8 and h >= 40:
+            body = "\n".join(filter(None, (text, box["desc"])))
+            y = y0 + 24
+            for line in _preview_lines(draw, body, font, w - 8):
+                draw.text((x0 + 4, y), line, fill=(240, 240, 245), font=font)
+                y += 16
+                if y + 16 > y1:
+                    break
+
+        # 顶部色条只表示提示词色板；色号多于像素时也与画布采用同一取样规则。
+        palette = box["palette"]
+        segments = min(w, len(palette))
+        for i in range(segments):
+            left = x0 + math.floor(i * w / segments + 0.5)
+            right = x0 + math.floor((i + 1) * w / segments + 0.5)
+            rgb = _hex_rgb(palette[i * len(palette) // segments])
+            draw.rectangle((left, y0, right - 1, y0 + min(4, h) - 1), fill=rgb)
 
     array = np.asarray(image).astype(np.float32) / 255.0
     return torch.from_numpy(array)[None, ...]
@@ -1006,8 +1109,8 @@ class MOSS_YXBOX:
                                "· 一张图都没有时，第一项是「按导入的原图或接入的背景图比例」（比例跟着第一张图走）。\n"
                                "· 接上背景图 / 导入原图之后，这一项变成「按原图」以及每个已接上的「按背景图N」，"
                                "你选哪张，画布就用哪张的原始宽高比；接新图不会自动改你已经选好的那张。\n"
-                               "· 导入「原图」时，画布尺寸来源会自动切到「按导入原图的原始尺寸」，"
-                               "画布比例自动切到「按原图」，画布＝那张原图的像素尺寸。\n"
+                               "· 首次接入「导入原图」或使用导入按钮时，尺寸来源和比例自动切到原图。\n"
+                               "· 同一连线换图时保留你的选择；按缩放规则且比例选「按原图」时，按新图比例重算。\n"
                                "· 自定义 —— 用下面的「比例宽 : 比例高」。\n"
                                "· 其余选项 —— 直接用该固定比例。",
                 }),
@@ -1066,9 +1169,9 @@ class MOSS_YXBOX:
                     "tooltip": "接一张 PNG 原图（一般来自「加载图像」节点）。\n"
                                "前端会读这张图里存的工作流信息，把生成它用的布局提示词自动导入到画布，\n"
                                "同时把这张图铺成列表里的「原图」那一行（不占背景图编号、也不抢背景图输入口），\n"
-                               "画布尺寸来源切成「按导入原图的原始尺寸」（画布＝这张图的像素宽高，精确到像素、不取整）。\n"
-                               "如果生成这张图用的是自然语言提示词（没有 bbox），只把那段提示词放进「整体描述」。\n"
-                               "后端只做透传，不影响编译结果。",
+                               "首次接入或断线重接时，画布尺寸和比例切到原图，精确到像素、不取整。\n"
+                               "同一连线换图时，保留当前尺寸来源和比例选项，仍会更新原图及图内排版。\n"
+                               "如果只有自然语言提示词，就把那段提示词放进「整体描述」，不生成框。",
                 }),
                 "布局提示词输入": ("STRING", {
                     "forceInput": True,
@@ -1112,26 +1215,38 @@ class MOSS_YXBOX:
         # 背景图输入口最多 64 个，用 kwargs 取，避免签名写到 64 行；
         # 老工作流只接了前几个时，其余自然是 None。
         inputs = [kwargs.get(name) for name in BG_INPUTS]
-        inputs.extend([None] * (BG_MAX - len(inputs)))
         bg_arrays = [_bg_array(image) for image in inputs]
         # 「导入原图」接口进来的图也参与出图合成：列表里那一行标着「原图」
         source_array = _bg_array(导入原图)
-        boxes, bg_entries, data_w, data_h, prefix_text, suffix_text, summary_palette = _parse_canvas(画布数据)
+        boxes, bg_entries, data_w, data_h, prefix_text, suffix_text, summary_palette, prompt_mode = _parse_canvas(画布数据)
 
-        first = next((array for array in bg_arrays if array is not None), None)
-        bg_w = int(first.shape[1]) if first is not None else 0
-        bg_h = int(first.shape[0]) if first is not None else 0
-
-        multiple = _multiple(画布宽高取整倍数)
-        width, height = _canvas_size(
-            画布尺寸来源, 画布宽, 画布高, bg_w, bg_h,
-            画布比例, 比例宽, 比例高, 画布缩放基准, 画布缩放长度, multiple,
-        )
         # 画布区实际显示的尺寸说了算：不管尺寸是怎么来的（导入原图、接背景图、
         # 按缩放规则、手填参数），用户看到的那个画布就是出图尺寸。
         # 只有这样，输出宽/高、预览图、布局提示词、草稿 JSON 才和画布上的构图对得上。
         if data_w > 0 and data_h > 0:
             width, height = data_w, data_h
+        else:
+            # 无前端数据时也按实际选择的原图或背景图槽位计算，不一律用第一张图。
+            first = next((array for array in bg_arrays if array is not None), None)
+            reference = first
+            selector = 画布尺寸来源
+            if selector == MODE_SCALED:
+                reference = first if first is not None else source_array
+                if 画布缩放基准 != "不缩放":
+                    selector = 画布比例
+                    if selector in (ASPECT_AUTO, "保持原图") and source_array is not None:
+                        reference = source_array
+            if selector in (MODE_SOURCE, ASPECT_SOURCE):
+                reference = source_array
+            match = re.fullmatch(r"按背景图(\d{1,2})(?:的原始尺寸)?", str(selector))
+            if match:
+                slot = int(match[1]) - 1
+                reference = bg_arrays[slot] if 0 <= slot < BG_MAX else None
+            bg_h, bg_w = reference.shape[:2] if reference is not None else (0, 0)
+            width, height = _canvas_size(
+                画布尺寸来源, 画布宽, 画布高, bg_w, bg_h,
+                画布比例, 比例宽, 比例高, 画布缩放基准, 画布缩放长度, _multiple(画布宽高取整倍数),
+            )
 
         # 「布局提示词输入」只当兜底：画布上有内容就是画布说了算——用户看到的、
         # 「后导入的那一个接口」真正生效的地方都是画布，`布局提示词` 与 `草稿JSON`
@@ -1145,9 +1260,6 @@ class MOSS_YXBOX:
         # 列表里点「眼睛」隐藏的框：不画进预览、不参与布局提示词编译
         visible_boxes = [box for box in boxes if not box.get("hidden")]
 
-        # 预览图按列表顺序编号（01 就是列表第一行，方便对照）
-        preview_regions = _boxes_to_regions(visible_boxes, width, height)
-
         # 列表越靠上 = 画布上越在上层；而 MOSS 的 items 是「排后面的画在上层」，
         # 所以编译时把列表倒过来，这样模型画出来的前后关系与画布上看到的一致。
         emit_boxes = list(reversed(visible_boxes))
@@ -1155,13 +1267,10 @@ class MOSS_YXBOX:
         elements = _build_elements(regions) if regions else []
         layout_prompt = _compile_layout(整体描述, elements, emit_boxes, width, height, summary_palette)
         # 前置 / 后置提示词：布局 JSON 区间之外的文字，原样拼在前后（空段跳过）
-        if prefix_text:
-            layout_prompt = prefix_text + "\n" + layout_prompt
-        if suffix_text:
-            layout_prompt = layout_prompt + "\n" + suffix_text
+        layout_prompt = "\n".join(filter(None, (prefix_text, layout_prompt.strip(), suffix_text)))
 
         background = _compose_backgrounds(bg_arrays, bg_entries, width, height, 背景图填充方式, source_array)
-        preview = _preview(preview_regions, width, height, background)
+        preview = _preview(boxes, width, height, background, prompt_mode)
 
         ui = {"dims": [width, height]}
         saved = []
