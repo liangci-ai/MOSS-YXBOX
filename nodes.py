@@ -191,7 +191,7 @@ def _rect_of(item, default_w=0.0, default_h=0.0):
 
 
 def _parse_canvas(raw):
-    """把隐藏参数「画布数据」解析成 (boxes, bgs, 宽, 高, 前置提示词, 后置提示词, 整图色板, 框内提示词显示模式)。
+    """解析画布、前后置提示词、整图色板、框内提示词模式及布局导入导出选项。
 
     坐标一律是像素、左上角原点（前端负责把它和左下角原点的显示坐标互换）。
     bgs 是背景图列表，顺序与输入顺序一致（背景图、背景图2…）。
@@ -273,7 +273,9 @@ def _parse_canvas(raw):
     mode = data.get("boxPromptMode")
     if mode not in ("brief", "hidden"):
         mode = "full"
-    return boxes, bgs, canvas_w, canvas_h, prefix, suffix, _summary_palette(data), mode
+    return (boxes, bgs, canvas_w, canvas_h, prefix, suffix, _summary_palette(data), mode,
+            data.get("exportLayoutSize") is True, data.get("keepLayoutSize") is True,
+            data.get("layoutInputStamp"))
 
 
 def _boxes_to_regions(boxes, canvas_w, canvas_h):
@@ -634,8 +636,17 @@ def _layout_items_of(data):
     return []
 
 
+def _layout_stamp(text):
+    """和浏览器 layoutStamp 一致，只比较两次输入是否变化，不把上游全文存入工作流。"""
+    raw = text.replace("\r\n", "\n").replace("\r", "\n").strip().encode("utf-8")
+    value = 2166136261
+    for byte in raw:
+        value = ((value ^ byte) * 16777619) & 0xffffffff
+    return f"{len(raw)}:{value}"
+
+
 def _layout_values(item):
-    """尺寸推断和实际导入共用相同的校验，坏框不参与计算。"""
+    """只接受有限且在合理范围内的框坐标。"""
     bbox = item.get("bbox")
     try:
         if isinstance(bbox, list) and len(bbox) == 4:
@@ -654,21 +665,32 @@ def _layout_item_rect(item, centered, src_w, src_h, bottom_left=False):
         return None
     if centered:
         y1, x1, y2, x2 = numbers
-        left, right = x1 + src_w / 2.0, x2 + src_w / 2.0
-        top, bottom = y1 + src_h / 2.0, y2 + src_h / 2.0
-        if right < left:
-            left, right = right, left
-        if bottom < top:
-            top, bottom = bottom, top
-        return left, top, right - left, bottom - top
+        # 编译提示词直接给出中心像素偏移，不反向猜测 1000 格中间值。
+        return min(x1, x2) + src_w // 2, min(y1, y2) + src_h // 2, abs(x2 - x1), abs(y2 - y1)
     x1, y1, x2, y2 = numbers
     if bottom_left:
         y1, y2 = src_h - y1, src_h - y2
     return min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1)
 
 
-def _layout_from_text(text, canvas_w, canvas_h):
-    """把上游文本解析成 (整体描述, 框列表, 整图色板)；不是布局 JSON 就返回 None。
+def _layout_dimensions(data):
+    """宽高必须来自同一层且成对有效。不能用外框猜留白，也不混用两层的值。"""
+    source = data if "width" in data or "height" in data else data.get("canvas")
+    if not isinstance(source, dict):
+        return None
+    pair = []
+    for key in ("width", "height"):
+        value = source.get(key)
+        if isinstance(value, str) and re.fullmatch(r"[0-9]{1,5}", value.strip()):
+            value = int(value)
+        if type(value) not in (int, float) or not 16 <= value <= 16384 or value != int(value):
+            return None
+        pair.append(int(value))
+    return tuple(pair)
+
+
+def _layout_from_text(text, canvas_w, canvas_h, *, keep_size=False):
+    """解析上游布局，返回 (整体描述, 框列表, 整图色板, 目标宽, 目标高)，失败返回 None。
 
     框列表与「画布数据」里的结构一致：像素、左上角原点，且列表第一项是
     画面最上层（上传的 items 是从背景到前景，这里倒过来）。
@@ -687,49 +709,21 @@ def _layout_from_text(text, canvas_w, canvas_h):
     caption = str(caption if caption is not None else data.get("caption") or data.get("high_level_description") or data.get("description") or "").strip()
     summary_palette = _summary_palette(data)
     items = _layout_items_of(data)
+    dimensions = _layout_dimensions(data)
+    src_w, src_h = dimensions or (canvas_w, canvas_h)
+    if dimensions and not keep_size and (items or isinstance(data.get("items"), list)):
+        canvas_w, canvas_h = dimensions
     if not items:
         # 只有整图信息的草稿仍可导回；主输出继续只返回描述原文。
-        if summary_palette or (isinstance(summary, dict) and caption):
-            return caption, [], summary_palette
+        if summary_palette or caption:
+            return caption, [], summary_palette, canvas_w, canvas_h
         return None
     legacy = data.get("canvas") if isinstance(data.get("canvas"), dict) else {}
     bottom_left = not legacy and bool(re.search(r"bottom|下", str(data.get("bbox_origin") or ""), re.I))
 
-    def size(key):
-        try:
-            value = float(data.get(key) or legacy.get(key) or 0)
-            return math.floor(value + 0.5) if 0 < value <= 2 ** 31 - 1 else 0
-        except (TypeError, ValueError, OverflowError):
-            return 0
-
-    src_w, src_h = size("width"), size("height")
     space = str(data.get("bbox_coord_space") or "").strip().lower()
     fmt = str(data.get("bbox_format") or "").strip().lower()
     centered = fmt == "yxyx" or space in _LAYOUT_CENTER_SPACES
-    if src_w <= 0 or src_h <= 0:
-        # 没写画布尺寸（官方编译格式就不写）：按所有 bbox 的最大范围反推，
-        # 规则与前端 `parseLayoutText` 保持一致，两边换算出来的框才对得上。
-        max_x = max_y = 0.0
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            values = _layout_values(item)
-            if values is None:
-                continue
-            if centered:
-                max_x = max(max_x, abs(values[1]), abs(values[3]))
-                max_y = max(max_y, abs(values[0]), abs(values[2]))
-            else:
-                max_x = max(max_x, values[0], values[2])
-                max_y = max(max_y, values[1], values[3])
-        if centered:
-            src_w = src_w or max(16.0, round(max_x * 2))
-            src_h = src_h or max(16.0, round(max_y * 2))
-        else:
-            src_w = src_w or max(16.0, round(max_x))
-            src_h = src_h or max(16.0, round(max_y))
-    src_w = max(16.0, src_w or float(canvas_w))
-    src_h = max(16.0, src_h or float(canvas_h))
     sx = float(canvas_w) / src_w
     sy = float(canvas_h) / src_h
 
@@ -745,8 +739,8 @@ def _layout_from_text(text, canvas_w, canvas_h):
             continue
         x = math.floor(math.floor(left + .5) * sx + .5)
         y = math.floor(math.floor(top + .5) * sy + .5)
-        w = max(8, math.floor(math.floor(w + .5) * sx + .5))
-        h = max(8, math.floor(math.floor(h + .5) * sy + .5))
+        w = max(8, math.floor(math.floor(w + .5) * sx + .5) + min(0, x))
+        h = max(8, math.floor(math.floor(h + .5) * sy + .5) + min(0, y))
         x = max(0, min(max(0, canvas_w - 8), x))
         y = max(0, min(max(0, canvas_h - 8), y))
         w = max(8, min(w, canvas_w - x))
@@ -772,7 +766,7 @@ def _layout_from_text(text, canvas_w, canvas_h):
         return None
     if items is not data.get("boxes"):
         boxes.reverse()
-    return caption, boxes, summary_palette
+    return caption, boxes, summary_palette, canvas_w, canvas_h
 
 
 def _format_layout_json(value, indent=0):
@@ -807,7 +801,14 @@ def _layout_summary(caption, palette):
     return summary
 
 
-def _compile_layout(prompt, elements, boxes, width, height, summary_palette=None):
+def _format_compiled(layout, width, height, include_size):
+    # 分享时只附加实际宽高；中心坐标、顺序和其余字段与标准输出一致。
+    if include_size:
+        layout = {"width": width, "height": height, **layout}
+    return _format_layout_json(layout)
+
+
+def _compile_layout(prompt, elements, boxes, width, height, summary_palette=None, *, include_size=False):
     """编译布局提示词：优先调用官方 MOSSImageLayoutPrompt.execute。"""
     prompt = prompt or ""
     if not elements:
@@ -837,13 +838,13 @@ def _compile_layout(prompt, elements, boxes, width, height, summary_palette=None
                 for item, element in zip(items, elements)
             ):
                 layout["summary"] = _layout_summary(prompt, summary_palette)
-                return _format_layout_json(layout)
+                return _format_compiled(layout, width, height, include_size)
     except Exception:
         pass
-    return _compile_layout_local(prompt, elements, boxes, width, height, summary_palette)
+    return _compile_layout_local(prompt, elements, boxes, width, height, summary_palette, include_size=include_size)
 
 
-def _compile_layout_local(prompt, elements, boxes, width, height, summary_palette=None):
+def _compile_layout_local(prompt, elements, boxes, width, height, summary_palette=None, *, include_size=False):
     characters = {i + 1 for i, box in enumerate(boxes) if box["type"] == "角色框"}
     items = []
     for index, element in enumerate(elements):
@@ -873,7 +874,7 @@ def _compile_layout_local(prompt, elements, boxes, width, height, summary_palett
         "bbox_coord_space": "abs_centralized",
         "bbox_format": "yxyx",
     }
-    return _format_layout_json(layout)
+    return _format_compiled(layout, width, height, include_size)
 
 
 def _layout_draft(caption, regions, width, height, summary_palette=None):
@@ -1178,8 +1179,8 @@ class MOSS_YXBOX:
                     "tooltip": "接一段布局提示词（文本节点或别处输出的 STRING）。\n"
                                "接上就会像「导入布局提示词」一样，把里面的描述、框、类型、文字、颜色\n"
                                "自动铺到画布上；上游文本一变，画布跟着变。\n"
-                               "传进来的是草稿（带宽高）会按当前画布等比缩放，"
-                               "是编译格式（0–1000 网格）则按比例换算到当前画布。",
+                               "有有效宽高时默认还原尺寸；开启「导入保留画布尺寸」则按两轴换算框。\n"
+                               "缺少有效宽高时按当前画布解码，不从框边界推算尺寸。",
                 }),
                 "背景图1": ("IMAGE", {
                     "tooltip": "第一张背景图：接上就进列表、永远在所有绘制框下面；只有「画布尺寸来源」选到它时，画布才跟着它的原始尺寸走（按缩放规则计算 + 画布比例选「保持原图」时，用它的宽高比来算画布）。",
@@ -1218,7 +1219,8 @@ class MOSS_YXBOX:
         bg_arrays = [_bg_array(image) for image in inputs]
         # 「导入原图」接口进来的图也参与出图合成：列表里那一行标着「原图」
         source_array = _bg_array(导入原图)
-        boxes, bg_entries, data_w, data_h, prefix_text, suffix_text, summary_palette, prompt_mode = _parse_canvas(画布数据)
+        (boxes, bg_entries, data_w, data_h, prefix_text, suffix_text, summary_palette,
+         prompt_mode, export_size, keep_size, input_stamp) = _parse_canvas(画布数据)
 
         # 画布区实际显示的尺寸说了算：不管尺寸是怎么来的（导入原图、接背景图、
         # 按缩放规则、手填参数），用户看到的那个画布就是出图尺寸。
@@ -1248,14 +1250,26 @@ class MOSS_YXBOX:
                 画布比例, 比例宽, 比例高, 画布缩放基准, 画布缩放长度, _multiple(画布宽高取整倍数),
             )
 
-        # 「布局提示词输入」只当兜底：画布上有内容就是画布说了算——用户看到的、
-        # 「后导入的那一个接口」真正生效的地方都是画布，`布局提示词` 与 `草稿JSON`
-        # 两个输出必须说的是同一张画布，不能一个认画布、一个认接口里的旧文本。
-        # 只有画布还完全空着（新节点、上游刚接上还没来得及实时导入）才用这段文本。
-        if not boxes and not summary_palette and not str(整体描述 or "").strip():
-            socket_layout = _layout_from_text(布局提示词输入, width, height)
+        # 排队时提交的是旧画布，运行中的反推结果可能比它更新。只有输入确实变化时
+        # 才使用本轮新文本；同一输入下的手改、撤销或清空一律优先。旧 API 无标记时沿用空画布兜底。
+        incoming = 布局提示词输入 if isinstance(布局提示词输入, str) else ""
+        tracked = isinstance(input_stamp, str) and bool(input_stamp)
+        empty = not boxes and not summary_palette and not str(整体描述 or "").strip()
+        changed = tracked and incoming.strip() and _layout_stamp(incoming) != input_stamp
+        synced = False
+        if changed or (not tracked and empty):
+            fence = re.search(r"```(?:json)?\s*([\s\S]*?)```", incoming, re.I)
+            text = (fence.group(1) if fence else incoming).strip()
+            socket_layout = _layout_from_text(text, width, height, keep_size=keep_size)
             if socket_layout:
-                整体描述, boxes, summary_palette = socket_layout
+                整体描述, boxes, summary_palette, width, height = socket_layout
+                if changed:
+                    prefix_text, suffix_text = text[:text.find("{")].strip(), text[text.rfind("}")+1:].strip()
+                    synced = True
+            elif changed and text and not text.startswith(("{", "[")) and '"bbox"' not in text:
+                整体描述, boxes, summary_palette = text, [], []
+                prefix_text = suffix_text = ""
+                synced = True
 
         # 列表里点「眼睛」隐藏的框：不画进预览、不参与布局提示词编译
         visible_boxes = [box for box in boxes if not box.get("hidden")]
@@ -1265,7 +1279,8 @@ class MOSS_YXBOX:
         emit_boxes = list(reversed(visible_boxes))
         regions = _boxes_to_regions(emit_boxes, width, height)
         elements = _build_elements(regions) if regions else []
-        layout_prompt = _compile_layout(整体描述, elements, emit_boxes, width, height, summary_palette)
+        layout_prompt = _compile_layout(整体描述, elements, emit_boxes, width, height, summary_palette,
+                                        include_size=export_size)
         # 前置 / 后置提示词：布局 JSON 区间之外的文字，原样拼在前后（空段跳过）
         layout_prompt = "\n".join(filter(None, (prefix_text, layout_prompt.strip(), suffix_text)))
 
@@ -1273,6 +1288,9 @@ class MOSS_YXBOX:
         preview = _preview(boxes, width, height, background, prompt_mode)
 
         ui = {"dims": [width, height]}
+        if synced:
+            # 不提供文本控件或 UI 输出的上游也能同步；浏览器会校验排队时的标记。
+            ui["layout_sync"] = [{"previous": input_stamp, "text": incoming}]
         saved = []
         for image in inputs:
             saved.append(_save_background(image) if image is not None else [])

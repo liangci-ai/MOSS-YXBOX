@@ -150,6 +150,7 @@ const styles = `
 .yx-pal-overlay .pal-none { grid-column:1/-1; display:grid; place-items:center; min-height:110px; border:1px dashed #414a5e; border-radius:7px; padding:10px; text-align:center; }
 .yx-pal-overlay .pal-toolbar { gap:5px; }
 .yx-pal-overlay .pal-toolbar button { padding-inline:8px; }
+.yx-pal-overlay .pal-toolbar .yx-pal-replace { color:#f7c58d; border-color:#84603b; }
 .yx-pal-overlay .yx-pal-paste { display:block; resize:vertical; min-height:55px; max-height:29vh; }
 .yx-pal-overlay .pal-strip { display:flex; height:10px; border-radius:4px; overflow:hidden; box-shadow:0 0 0 1px #ffffff19; }
 .yx-pal-overlay .pal-strip span { flex:1; }

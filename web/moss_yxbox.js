@@ -101,12 +101,13 @@ const CSS = `
 .yx-chip.yx-undo{border-color:#ff9f43;color:#ffd8a8;box-shadow:0 0 0 1px rgba(255,159,67,.45),inset 0 0 8px rgba(255,159,67,.12);}
 .yx-chip.yx-undo:hover{background:#2a2216;border-color:#ffb85c;}
 .yx-chip:disabled{opacity:.45;cursor:not-allowed;box-shadow:none;}
-.yx-menu{position:absolute;z-index:40;min-width:172px;padding:5px;background:#1b1d24;border:1px solid #3d4150;
+.yx-menu{position:absolute;z-index:40;box-sizing:border-box;width:max-content;overflow:auto;overscroll-behavior:contain;
+  min-width:min(172px,var(--yx-menu-width,100%));max-width:var(--yx-menu-width,100%);padding:5px;background:#1b1d24;border:1px solid #3d4150;
   border-radius:9px;box-shadow:0 14px 34px rgba(0,0,0,.6);font-size:12px;color:#d9dce4;user-select:none;}
 .yx-menu-title{padding:3px 8px 5px;font-size:11px;color:#8d90a0;border-bottom:1px solid #2c2f3a;margin-bottom:4px;}
 .yx-toast{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);max-width:82%;padding:6px 12px;border-radius:6px;background:#262a36;border:1px solid #3b4154;color:#dfe3ee;font-size:12px;line-height:1.5;z-index:60;pointer-events:none;opacity:0;transition:opacity .16s ease;}
 .yx-toast.yx-toast-on{opacity:1;}
-.yx-menu-item{padding:6px 9px;border-radius:6px;cursor:pointer;white-space:nowrap;}
+.yx-menu-item{padding:6px 9px;border-radius:6px;cursor:pointer;overflow-wrap:anywhere;}
 .yx-menu-item:hover{background:#282b36;}
 .yx-menu-danger{color:#ff8d8d;}
 .yx-menu-armed{background:#4a1f1f;color:#ffc9c9;}
@@ -127,9 +128,18 @@ const CSS = `
   box-shadow:0 10px 26px rgba(0,0,0,.55);outline:1px dashed #5b6070;}
 .yx-drag{cursor:grab;touch-action:none;}
 .yx-drag:active{cursor:grabbing;}
-.yx-info{font-size:11px;color:#8d90a0;border:1px dashed #34363f;border-radius:6px;padding:2px 7px;}
+.yx-info{font-size:11px;color:#a5adc0;border:1px dashed #34363f;border-radius:6px;padding:2px 6px;white-space:nowrap;}
 .yx-info b{color:#cfd3dd;font-weight:600;}
 .yx-topbar{display:flex;gap:6px;align-items:center;padding:0 2px 4px;}
+.yx-topbar > button{white-space:nowrap;}
+.yx-layout-options{display:flex;gap:5px;margin-left:auto;align-items:center;white-space:nowrap;}
+.yx-layout-options .yx-chip{display:inline-flex;align-items:center;gap:5px;padding-inline:7px;}
+.yx-layout-options .yx-chip::before{content:"";width:11px;height:11px;border:1px solid #788399;
+  border-radius:3px;box-sizing:border-box;line-height:9px;font-size:10px;}
+.yx-layout-options .yx-active::before{content:"✓";color:#214b99;background:#fff;border-color:white;}
+.yx-layout-options .yx-chip:focus-visible{outline:2px solid #93beff;outline-offset:1px;}
+.yx-topbar .yx-act-layout + .yx-act-image,.yx-topbar .yx-act-image + .yx-act-preset,
+.yx-bar > .yx-ic-trash,.yx-bar > .yx-ic-undo{margin-left:5px;}
 .yx-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;}
 .yx-box-prompts{display:inline-flex;align-items:center;gap:3px;white-space:nowrap;
   margin-left:auto;padding-left:10px;border-left:1px solid #384255;}
@@ -237,13 +247,20 @@ const CSS = `
 .yx-row > .yx-lock{margin-right:-3px;}
 /* 背景图区、绘框区各自一个滚动容器，各自吸顶表头 */
 .yx-list{display:flex;flex-direction:column;gap:3px;}
-.yx-scroll-bg{border-radius:5px;}
+.yx-scroll-bg{border-radius:5px;container-type:inline-size;}
 .yx-scroll-box{border-radius:5px;container-type:inline-size;}
 /* 窄节点缩小列间空隙而不是挤掉文字/描述；极窄时表头和列表一起横向滚动。 */
 @container (max-width:1030px){
   .yx-scroll-box .yx-row.yx-box-grid{column-gap:2px;}
   .yx-scroll-box .yx-box-grid > .yx-lock{margin-right:-1px;}
   .yx-scroll-box .yx-header,.yx-scroll-box .yx-rows{min-width:904px;}
+  .yx-scroll-bg .yx-row{column-gap:2px;}
+  .yx-scroll-bg .yx-row > .yx-lock{margin-right:-1px;}
+  .yx-scroll-bg .yx-header,.yx-scroll-bg .yx-rows{min-width:868px;}
+}
+@container (max-width:903px){
+  .yx-scroll-box .yx-row.yx-box-grid{column-gap:1px;}
+  .yx-scroll-box .yx-header,.yx-scroll-box .yx-rows{min-width:868px;}
 }
 .yx-group-note{font-size:11px;opacity:.72;white-space:nowrap;}
 .yx-row.yx-header span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;}
@@ -275,7 +292,7 @@ const CSS = `
 .yx-num{font-size:11px;color:#8d90a0;text-align:center;cursor:pointer;user-select:none;}
 .yx-item.yx-sel .yx-num{color:#8fb4ff;}
 .yx-item.yx-bg .yx-num{color:#ffb454;}
-/* 编号表头格：左边「编号」、右边一颗「重命名」小按钮（编号列 64px，放得下） */
+/* 编号表头格：左边「编号」、右边一颗「重排」小按钮（编号列 64px，放得下） */
 .yx-row.yx-header .yx-num-head{display:flex;align-items:center;justify-content:center;gap:1px;
   overflow:visible;white-space:nowrap;}
 .yx-num-head-btn{height:14px;padding:0 1px;font-size:9px;line-height:12px;font-family:inherit;
@@ -395,7 +412,8 @@ button.yx-pal-btn.yx-pal-row{width:100%;gap:4px;padding:0 4px;overflow:hidden;fo
 .yx-statusbar{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px;
   margin-top:1px;padding:4px 5px 1px;border-top:1px solid #262932;font-size:11px;line-height:14px;
   color:#8b8e9c;white-space:nowrap;overflow:hidden;user-select:none;}
-.yx-sb-group{display:flex;align-items:center;gap:7px;min-width:0;overflow:hidden;text-overflow:ellipsis;}
+.yx-sb-group{display:flex;align-items:center;gap:7px;flex:none;font-variant-numeric:tabular-nums;}
+.yx-sb-perf{min-width:0;overflow:hidden;text-overflow:ellipsis;}
 .yx-statusbar b{color:#cfd3dd;font-weight:600;}
 .yx-statusbar .yx-sb-sep{color:#494c58;}
 .yx-statusbar .yx-sb-ver{color:#9fc2ff;}
@@ -837,13 +855,13 @@ function setup(node) {
     if (axesBtnRef) {
       axesBtnRef.classList.toggle("yx-on", state.axes !== false && !draft);
       axesBtnRef.title = draft
-        ? "坐标轴显示（现在是草稿 JSON 坐标，左下角原点这一套暂时不显示；点「草稿坐标」切回来）"
+        ? "切换到画布坐标：左下角为原点，y 向上"
         : "显示 / 隐藏 左下角原点的坐标系刻度";
     }
     if (draftCoordBtn) {
       draftCoordBtn.classList.toggle("yx-on", state.axes !== false && draft);
       draftCoordBtn.title = "草稿 JSON 坐标：左上角为原点、y 向下，和官方草稿 JSON 一致。"
-        + "\n打开它会把「坐标」那一套自动关掉（两套刻度不能同时画）。"
+        + "\n打开它会把「画布坐标」那一套自动关掉（两套刻度不能同时画）。"
         + "\n只影响画布上的坐标轴和列表里 y 的显示/输入，导出草稿 JSON、导入识别都不受影响。";
     }
   };
@@ -1334,7 +1352,7 @@ function setup(node) {
   exportBtn.addEventListener("click", () => openExport());
   const importBtn = el("button", "yx-chip yx-act yx-act-layout yx-ic yx-ic-import", "导入布局提示词");
   importBtn.type = "button";
-  importBtn.title = "粘贴草稿 JSON、编译后的 JSON 或纯描述，自动还原画布尺寸、框、文字与颜色";
+  importBtn.title = "粘贴草稿 JSON、编译后的 JSON 或纯描述。尺寸处理由右侧「导入保留画布尺寸」决定。";
   importBtn.addEventListener("click", () => openImport());
   topBar.appendChild(exportBtn);
   topBar.appendChild(importBtn);
@@ -1381,6 +1399,34 @@ function setup(node) {
   topBar.appendChild(savePresetBtn);
   topBar.appendChild(managePresetBtn);
 
+  // 和画布一起存档，明确保存 false，才能区分旧工作流和用户主动关闭的开关。
+  const layoutOptions = el("div", "yx-layout-options");
+  const sizeButtons = new Map();
+  const setLayoutOption = (key, enabled) => {
+    state[key] = enabled === true;
+    const button = sizeButtons.get(key);
+    button.classList.toggle("yx-active", state[key]);
+    button.setAttribute("aria-pressed", String(state[key]));
+  };
+  for (const [key, name, hint] of [
+    ["exportLayoutSize", "导出附带宽高", "导出按钮和布局提示词输出口都会在编译 JSON 中附加实际画布的 width、height，方便分享和还原。\n坐标和草稿不变。官方标准提示词不含宽高，直接接模型时建议关闭。"],
+    ["keepLayoutSize", "导入保留画布尺寸", "关闭：有有效宽高就按 JSON 还原，否则沿用当前画布。\n开启：保留当前尺寸、来源和比例，按宽高分别换算框。\n仅影响下一次按钮或文本接口导入，不影响导入原图。"],
+  ]) {
+    const button = el("button", "yx-chip", name);
+    button.type = "button";
+    button.dataset.option = key;
+    button.title = hint;
+    sizeButtons.set(key, button);
+    setLayoutOption(key, false);
+    button.addEventListener("click", () => {
+      setLayoutOption(key, !state[key]);
+      if (wData) wData.value = serialize();
+      node.graph?.setDirtyCanvas?.(true, true);
+    });
+    layoutOptions.appendChild(button);
+  }
+  topBar.appendChild(layoutOptions);
+
   const head = el("div", "yx-head");
   // 第二行工具条：网格 / 坐标 / 等分线 / 画布区高度（原来都挤在「只画框」那一行里）
   const toolsRow = el("div", "yx-bar yx-tools");
@@ -1410,6 +1456,9 @@ function setup(node) {
   }
 
   const canvasInfo = el("span", "yx-info");
+  const canvasDimensions = el("b");
+  const canvasSource = el("span", "yx-size-source");
+  canvasInfo.append("画布 ", canvasDimensions, canvasSource);
   const bgInfo = el("span", "yx-info");
   const gridBtn = el("button", "yx-chip yx-tool yx-on yx-ic yx-ic-grid", "网格");
   gridBtn.type = "button";
@@ -1419,7 +1468,7 @@ function setup(node) {
     gridBtn.classList.toggle("yx-on", state.grid !== false);
     paint();
   });
-  const axesBtn = el("button", "yx-chip yx-tool yx-on yx-ic yx-ic-axes", "坐标");
+  const axesBtn = el("button", "yx-chip yx-tool yx-on yx-ic yx-ic-axes", "画布坐标");
   axesBtn.type = "button";
   axesBtn.title = "显示 / 隐藏 左下角原点的坐标系刻度";
   axesBtnRef = axesBtn;
@@ -1593,7 +1642,7 @@ function setup(node) {
   const stageHField = el("label", "yx-rows-field");
   stageHField.title = "画布区（绘图区）的显示高度，单位像素。留空 = 自动（按窗口高度预算和画布长宽比算，180–520px）;\n"
     + "填数字 = 固定成这个高度（140–2600px）。拉宽节点画布区变宽、拉长节点不会改它——高度只由这里决定。";
-  stageHField.appendChild(el("span", "yx-rows-cap", "画布区高度"));
+  stageHField.appendChild(el("span", "yx-rows-cap", "画布显示高度"));
   const stageHInput = el("input", "yx-rows-input");
   stageHInput.type = "text";
   stageHInput.inputMode = "numeric";
@@ -1684,17 +1733,17 @@ function setup(node) {
     "压暗%", "", "x", "", "y", "显示", "重置", "作画布", "删除"];
   // 绘框区少「重置 / 画布」两列，其余与背景图区一致（每个字段前面那一格就是它的锁）
   const BOX_LABELS = ["", "", "选中", "编号", "", "类型", "", "文字", "", "描述", "", "宽", "",
-    "高", "", "框色", "", "调色板", "", "x", "", "y", "显示", "删除"];
+    "高", "", "框色", "", "提示词色板", "", "x", "", "y", "显示", "删除"];
   const HEAD_HINT = {
     选中: "勾上＝选中这一行（可多选）",
-    编号: "只是图层名字，不影响上下叠放（层序只看列表上下顺序）。重排时列表最下面是 01、越往上号越大；点表头右边「重命名」（点两次确认），双击数字可以手改",
+    编号: "双击编号可手改；点两次「重排」从列表底部开始重新编号。锁定的编号不动，不改变层序或输入口。",
     类型: "绘制框类型：文字框 / 角色框 / 物体框",
-    文字: "框内写的文字（双击画布上的框也能编辑）",
+    文字: "仅文字框会把这里的内容作为 text 写入布局提示词和草稿。其它类型保留输入，切为文字框后生效。",
     描述: "给模型看的这段画面的描述",
     宽: "宽度，单位像素",
     高: "高度，单位像素",
-    框色: "仅改变画布上的框线和填充，不写入提示词",
-    调色板: "点击编辑这个框的提示词配色（palette），不改变框色",
+    框色: "画布和预览图上的框线色，不写入提示词",
+    提示词色板: "写入这个框的 palette，显示在框顶色条上，不改变框色",
     x: "左下角的 x 坐标，原点在画布左下角",
     y: "左下角的 y 坐标，原点在画布左下角",
     显示: "眼睛：显示 / 隐藏这一行",
@@ -1721,7 +1770,9 @@ function setup(node) {
   for (let i = 0; i < LABELS.length; i += 1) {
     const label = LABELS[i];
     const span = el("span", null, label);
-    if (label && HEAD_HINT[label]) {
+    if (label === "类型") {
+      span.title = "背景图后的数字对应输入口，不随 B 编号或层序改变。原图不占背景图输入口。";
+    } else if (label && HEAD_HINT[label]) {
       span.title = HEAD_HINT[label];
     } else if (i === 1) {
       span.title = "整体锁：锁上后这张图的宽 / 高 / x / y / 备注 / 压暗都不能改";
@@ -1731,7 +1782,7 @@ function setup(node) {
     bgHeadCells.push(span);
   }
   appendCells(bgHead, bgHeadCells, BG_SEP, true);
-  // 「编号」表头格：右边贴一颗「重命名」按钮＝按当前列表顺序重排编号。
+  // 「重排」仅重新编号，不移动图层。
   // 编号列从 30px 加宽到 64px 就是为了放下它（以及行里的编号锁 + 数字框）。
   // 重排方向：列表最下面那行（最早画的、画面最下层）＝01 / B1，往上依次 02、03…
   // 按钮要点两次：第一次变成「确认？」，6 秒内再点一次才真的重排（点了别的就取消）。
@@ -1742,7 +1793,7 @@ function setup(node) {
     if (arm.timer) clearTimeout(arm.timer);
     const btn = numHeadButtons[arm.which];
     if (btn) {
-      btn.textContent = "重命名";
+      btn.textContent = "重排";
       btn.classList.remove("yx-num-head-btn-arm");
     }
     state.numRenameArm = null;
@@ -1750,7 +1801,7 @@ function setup(node) {
   const decorateNumHead = (span, which) => {
     if (!span) return;
     span.classList.add("yx-num-head");
-    const btn = el("button", "yx-num-head-btn", "重命名");
+    const btn = el("button", "yx-num-head-btn", "重排");
     btn.type = "button";
     btn.title = which === "bg"
       ? "按背景图区当前顺序重排编号：列表最下面是 B1、往上依次 B2、B3…（编号被锁住的行不动，原图不参与）；点两次才执行"
@@ -2265,7 +2316,7 @@ function setup(node) {
   // 给它一个固定的收口，列表区滚到底时不再是「突然被切断」的样子。
   // 版本号不再写死在 JS 里（发版时最容易忘改）：先显示兜底串，随即向本插件后端
   // 的 /moss_yxbox/version 取「实际安装版本」覆盖它——改 pyproject.toml 后刷新页面即生效。
-  const STATUS_VERSION_FALLBACK = "1.3.0";
+  const STATUS_VERSION_FALLBACK = "1.3.1";
   const statusBar = el("div", "yx-statusbar");
   const sbLeft = el("div", "yx-sb-group");
   const sbRight = el("div", "yx-sb-group");
@@ -2286,17 +2337,27 @@ function setup(node) {
   statusBar.appendChild(sbRight);
   root.appendChild(statusBar);
 
+  // 原图不占 B 编号，标题、画布和底栏都单独列出它。
+  const imageCounts = () => {
+    let count = 0, source = false;
+    for (const bg of S.bgs) {
+      if (!bg) continue;
+      if (bg.kind === SOURCE_KIND) source = true;
+      else count++;
+    }
+    return `背景 ${count}${source ? " + 原图" : ""}`;
+  };
   // 只在内容真的变了才写 DOM（paint 会频繁调用，这里做了字符串比较）
   let statusCache = "";
   const updateStatus = () => {
     const boxCount = S.boxes.length;
-    const bgCount = S.bgs.filter(Boolean).length;
+    const images = imageCounts();
     const zoom = Math.round((state.zoom || 1) * 100);
     const gridOff = state.grid === false;
-    const key = `${boxCount}|${bgCount}|${S.width}|${S.height}|${zoom}|${gridOff}`;
+    const key = `${boxCount}|${images}|${S.width}|${S.height}|${zoom}|${gridOff}`;
     if (statusCache === key) return;
     statusCache = key;
-    sbCounts.textContent = `框 ${boxCount} / 背景 ${bgCount}`;
+    sbCounts.textContent = `框 ${boxCount} / ${images}`;
     sbCanvas.textContent = `画布 ${S.width}×${S.height}`;
     sbZoom.textContent = `缩放 ${zoom}%`;
     sbGrid.textContent = gridOff ? "网格 关" : "网格 16";
@@ -2343,7 +2404,32 @@ function setup(node) {
   // ---------------------------------------------------------------- 右键菜单
   const menu = el("div", "yx-menu");
   menu.style.display = "none";
+  menu.setAttribute("data-capture-wheel", "true");
+  menu.addEventListener("wheel", event => event.stopPropagation(), { passive: true });
   root.appendChild(menu);
+
+  // 节点可能比窗口高很多，菜单只占用当前可见部分。只在弹出时测量。
+  const placeMenu = (clientX, clientY) => {
+    const rect = root.getBoundingClientRect();
+    const k = root.offsetWidth && rect.width ? rect.width / root.offsetWidth : 1;
+    const x0 = rect.left + root.clientLeft * k;
+    const y0 = rect.top + root.clientTop * k;
+    // 异步读图完成时节点可能已移出视口，仍保留可用的排版选择菜单。
+    const bounds = (origin, size, viewport, min) => {
+      const start = Math.max(0, -origin / k) + 6;
+      const end = Math.min(size, (viewport - origin) / k) - 6;
+      return end - start >= min ? [start, end] : [6, (size || viewport / k) - 6];
+    };
+    const [left, right] = bounds(x0, root.clientWidth, window.innerWidth, 120);
+    const [top, bottom] = bounds(y0, root.clientHeight, window.innerHeight, 48);
+    menu.style.setProperty("--yx-menu-width", `${Math.max(1, right - left)}px`);
+    menu.style.maxHeight = `${Math.max(1, bottom - top)}px`;
+    menu.style.display = "block";
+    menu.scrollTop = 0;
+    const mw = menu.offsetWidth, mh = menu.offsetHeight;
+    menu.style.left = `${Math.max(left, Math.min((clientX - x0) / k, right - mw))}px`;
+    menu.style.top = `${Math.max(top, Math.min((clientY - y0) / k, bottom - mh))}px`;
+  };
 
   const closeMenu = () => {
     menu.style.display = "none";
@@ -2557,7 +2643,7 @@ function setup(node) {
       return;
     }
     head.textContent = S.selected.size === 1
-      ? (bgs.length ? "背景图" : "绘制框")
+      ? `已选中：${itemLabel([...S.selected][0])}`
       : `已选中 ${S.selected.size} 个对象`;
     menu.appendChild(head);
     paletteEntry();
@@ -2699,19 +2785,7 @@ function setup(node) {
     // 右键不改变选区。调色板可直接编辑指向的框，其它对象操作仍只针对选区。
     const emptyOnly = S.selected.size === 0;
     buildMenu(emptyOnly, hitTest(eventPoint(event)));
-    const rect = root.getBoundingClientRect();
-    const k = viewScale(root);
-    menu.style.display = "block";
-    const mw = menu.offsetWidth || 180;
-    const mh = menu.offsetHeight || 140;
-    const boxW = root.clientWidth || rect.width;
-    const boxH = root.clientHeight || rect.height;
-    let left = (event.clientX - rect.left) / k;
-    let top = (event.clientY - rect.top) / k;
-    if (left + mw > boxW - 6) left = Math.max(6, boxW - mw - 6);
-    if (top + mh > boxH - 6) top = Math.max(6, boxH - mh - 6);
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
+    placeMenu(event.clientX, event.clientY);
   });
 
   const onMenuOutsideDown = (event) => {
@@ -3101,6 +3175,9 @@ function setup(node) {
       height: Math.round(S.height),
       // 随节点的「画布数据」发给后端。默认完整时省略，兼容旧工作流。
       boxPromptMode: includeView && state.boxPromptMode !== "full" ? state.boxPromptMode : undefined,
+      exportLayoutSize: includeView ? state.exportLayoutSize : undefined,
+      keepLayoutSize: includeView ? state.keepLayoutSize : undefined,
+      layoutInputStamp: includeView ? state.layoutInputStamp : undefined,
       // 布局 JSON 之外的前后提示词（空字符串表示没有）
       prefix: String(state.prefix || ""),
       suffix: String(state.suffix || ""),
@@ -3144,8 +3221,8 @@ function setup(node) {
     const data = serialize();
     if (wData && wData.value !== data) wData.value = data;
     node.graph?.setDirtyCanvas?.(true, true);
-    // 切换显示方式不消耗一次编辑撤销，也不清空重做记录。
-    rememberStep(state.boxPromptMode === "full" ? data : serialize(false));
+    // 显示及导入导出选项不参与编辑撤销，不清空重做记录。
+    rememberStep(serialize(false));
   };
 
   // ---------------------------------------------------------------- undo
@@ -3157,7 +3234,10 @@ function setup(node) {
   let lastSnap = null;
   let lastKey = null;
 
-  const captureSnapshot = (data = serialize(false)) => ({ width: S.width, height: S.height, data, caption: readCaption() });
+  const captureSnapshot = (data = serialize(false)) => ({
+    width: S.width, height: S.height, data, caption: readCaption(),
+    sizeMode: wMode?.value, customW: wWidth?.value, customH: wHeight?.value,
+  });
   const snapshotKey = (snap) => snap.caption.length + ":" + snap.caption + snap.data;
 
   const rememberStep = (data) => {
@@ -3226,6 +3306,11 @@ function setup(node) {
     try {
       S.width = clampSize(snap.width);
       S.height = clampSize(snap.height);
+      if (snap.restoreSizeMode) {
+        if (wMode) wMode.value = snap.sizeMode;
+        if (wWidth) wWidth.value = snap.customW;
+        if (wHeight) wHeight.value = snap.customH;
+      }
       if (typeof snap.caption === "string") writeCaption(snap.caption);
       // 撤销 / 重做也要把前置、后置提示词一起回到那一步（它们同样存在画布数据里）
       setSideProse(
@@ -3304,6 +3389,7 @@ function setup(node) {
     } catch {
       now = null;
     }
+    if (now && snap.restoreSizeMode) now.restoreSizeMode = true;
     restoreSnapshot(snap);
     // 把「撤销之前的样子」放进重做栈，重做就能一步走回来
     if (now) {
@@ -3325,6 +3411,7 @@ function setup(node) {
     } catch {
       now = null;
     }
+    if (now && snap.restoreSizeMode) now.restoreSizeMode = true;
     restoreSnapshot(snap);
     if (now) {
       undoStack.push(now);
@@ -3348,13 +3435,34 @@ function setup(node) {
     }
   };
 
+  // 只读来源，不回填原生控件。切换两张同尺寸图时 applyCanvasSize 不会重新布局。
+  const refreshSizeInfo = () => {
+    const mode = String(wMode?.value ?? MODE_CUSTOM);
+    const match = MODE_BG_RE.exec(mode);
+    const source = match ? `背景图${match[1]}` : mode === MODE_SOURCE ? "原图" : mode === MODE_SCALED ? "缩放规则" : "自定义";
+    const size = `${Math.round(S.width)}×${Math.round(S.height)}`;
+    if (canvasDimensions.textContent !== size) canvasDimensions.textContent = size;
+    const label = ` · ${source}`;
+    if (canvasSource.textContent !== label) canvasSource.textContent = label;
+    let detail = mode;
+    if (mode === MODE_SCALED) {
+      const basis = wBasis?.value ?? "长边";
+      if (basis === "不缩放") {
+        const ref = activeBg() || sourceBg();
+        const name = ref?.natW && ref?.natH ? (isSourceBg(ref) ? "原图" : bgSlotName(Number(ref.slot))) : "自定义宽高";
+        detail += ` · 不缩放 · ${name}`;
+      } else {
+        detail += ` · ${basis} ${wLength?.value} · ${wAspect?.value}`;
+      }
+    }
+    const tip = `实际画布 ${size} · ${detail}。上方画布宽、高是自定义尺寸的设定值。`;
+    if (canvasInfo.title !== tip) canvasInfo.title = tip;
+  };
   const refreshInfo = () => {
     syncAspectOptions();
-    canvasInfo.innerHTML = `画布 <b>${Math.round(S.width)}×${Math.round(S.height)}</b>`;
-    const rows = S.bgs.filter(Boolean);
-    const count = rows.filter((bg) => bg.kind !== SOURCE_KIND).length;
-    const hasSource = rows.some((bg) => bg.kind === SOURCE_KIND);
-    bgInfo.innerHTML = `背景图 <b>${count}</b> 张${hasSource ? "（另有原图）" : ""}`;
+    refreshSizeInfo();
+    const images = imageCounts();
+    if (bgInfo.textContent !== images) bgInfo.textContent = images;
   };
 
   const applyCanvasSize = (width, height, rescale) => {
@@ -3750,7 +3858,7 @@ function setup(node) {
     const lockColor = lockButton(box, "color", "框色");
     const color = el("input", "yx-color");
     color.type = "color";
-    color.title = "仅改变框的显示颜色，不写入提示词";
+    color.title = HEAD_HINT.框色;
     const lockPalette = lockButton(box, "palette", "提示词调色板");
     const paletteButton = makePaletteButton("yx-pal-row", () => box);
 
@@ -3785,6 +3893,7 @@ function setup(node) {
     bigWrap.style.gap = "3px";
     const expandText = el("textarea", "yx-big");
     const expandDesc = el("textarea", "yx-big");
+    expandText.title = text.title = HEAD_HINT.文字;
     expandText.placeholder = "框内文字（大输入区）";
     expandDesc.placeholder = "这个框的画面描述（大输入区）";
     expandText.style.display = "none";
@@ -3807,6 +3916,11 @@ function setup(node) {
       eye.classList.toggle("yx-off", !!box.hidden);
       eye.textContent = box.hidden ? "🚫" : "👁";
       type.value = box.type;
+      const textHint = box.type === TYPE_TEXT ? "框内文字" : "不输出";
+      if (text.placeholder !== textHint) {
+        text.placeholder = textHint;
+        expandText.placeholder = textHint;
+      }
       color.value = itemColor(box);
       paletteButton.syncPalette();
       wInput.value = Math.round(box.w);
@@ -3992,7 +4106,8 @@ function setup(node) {
     }
 
     const lockType = el("div", null, "");
-    const type = el("div", null, source ? "原图" : "背景图");
+    const type = el("div", "yx-bg-type", source ? "原图" : bgSlotName(Number(bg.slot)));
+    type.title = source ? "导入原图（不占背景图输入口）" : `对应输入口「${type.textContent}」，与可编辑的 B 编号无关`;
     type.style.fontSize = "12px";
     type.style.color = source ? SOURCE_COLOR : BG_COLOR;
 
@@ -4384,6 +4499,14 @@ function setup(node) {
 
   function refreshRows() {
     syncPaletteTools();
+    for (const [cells, labels, xTip, yTip] of [
+      [boxHeadCells, BOX_LABELS, coordXTips, coordYTips],
+      [bgHeadCells, LABELS, coordBgXTips, coordBgYTips],
+    ]) {
+      const x = cells[labels.indexOf("x")], y = cells[labels.indexOf("y")];
+      if (x.title !== xTip()) x.title = xTip();
+      if (y.title !== yTip()) y.title = yTip();
+    }
     if (state.editorOpen) editorSyncFromNode();
     invalidateHeightCache();
     const __yxT0 = __yxNow();
@@ -4412,10 +4535,7 @@ function setup(node) {
     });
     // 两个分区各自一行标题：背景图区在上、绘框区在下，颜色也不同
     // （标题行里除了文字还有本区的「显示行数」，所以只改文字，不重建整行）
-    const realBgCount = bgs.filter((bg) => bg.kind !== SOURCE_KIND).length;
-    bgTitleNote.textContent = realBgCount
-      ? `${realBgCount} 张 · 不写进提示词`
-      : (bgs.length ? "只有「原图」一行 · 不写进提示词" : "暂未接入背景图");
+    bgTitleNote.textContent = bgs.length ? `${imageCounts()} · 不写进提示词` : "暂未接入背景图";
     boxTitleNote.textContent = S.boxes.length ? `${S.boxes.length} 个框` : "还没有画框";
     // 没有背景图时整块收起，不白占高度
     const showBg = bgs.length > 0;
@@ -4861,26 +4981,28 @@ function setup(node) {
   };
   state.fitNodeToContent = fitNodeToContent;
 
-  // 载入 / 切换工作流之后：等前端把节点、控件、行高都排稳，再强制把高度收放到「刚好装下」。
-  // 只靠「行数变化」触发的话，切回来会停在存档里那个旧高度，要等下一次加框 / 删框才会贴回去；
-  // 这里先同步跑一次（通常 onConfigure 里 layout 已经跑过），再隔 120ms 重试几次，
-  // 等列表行高 / 描述框高度量准以后自动修正。token 用来作废上一次的残留重试。
-  let loadFitToken = 0;
-  const scheduleLoadFit = () => {
-    const token = ++loadFitToken;
-    let attempts = 0;
+  // 工作流重新挂载时，宿主可能晚于首轮布局才写回旧高度。只在恢复阶段校正，
+  // 不把节点自身高度用于计算内容高度，也不在普通拖动/缩放时持续收缩。
+  let loadFitTimer = 0;
+  const scheduleLoadFit = (onlyExcess = false) => {
+    clearTimeout(loadFitTimer);
+    const delays = [120, 240, 420, 900];
+    let pass = 0;
     const run = () => {
-      if (token !== loadFitToken) return;
-      attempts += 1;
-      try {
-        if (state.ready && state.layoutReady) {
-          invalidateHeightCache();
-          fitNodeToContent(0, true);
-        }
-      } catch (_error) {
-        // 忽略
+      loadFitTimer = 0;
+      if (state.disposed) return;
+      if (!root.isConnected || !root.offsetWidth || state.lodOn || !state.layoutReady) {
+        state.fitOnMount = true;
+        return;
       }
-      if (attempts < 4) setTimeout(run, 120);
+      state.fitOnMount = false;
+      if (app.canvas?.resizing_node === node) return;
+      invalidateHeightCache();
+      // 晚到的校正只处理明显多出来的空间，不跟手工微调争夺高度。
+      if ((!onlyExcess && pass < 2) || node.size?.[1] - neededNodeHeight() > 180) {
+        fitNodeToContent(0, true);
+      }
+      if (pass < delays.length) loadFitTimer = setTimeout(run, delays[pass++]);
     };
     run();
   };
@@ -5080,13 +5202,16 @@ function setup(node) {
       if (!bg.image || bg.hidden) continue;
       drawBackground(ctx, bg, g, left, top, String(wFit?.value ?? "锁比例"), true);
     }
-    // 背景图自己的编号也画在图上左上角（B1、B2…），字号规则和框的编号一样
-    for (let i = bgs.length - 1; i >= 0; i -= 1) {
-      const bg = bgs[i];
+    // 同一左上角的背景图只错开编号牌，不移动图片。优先显示上层编号。
+    const tagEnds = new Map();
+    for (const bg of bgs) {
       if (!bg.image || bg.hidden) continue;
       const no = Number(bg.__no) || (Number(bg.slot) || 0) + 1;
       const tag = isSourceBg(bg) ? SOURCE_LABEL : `B${no}`;
-      drawTag(ctx, tag, left + bg.x * g.scale, top + bg.y * g.scale, itemColor(bg));
+      const origin = `${bg.x},${bg.y}`;
+      const x = tagEnds.get(origin) ?? (left + bg.x * g.scale);
+      const label = drawTag(ctx, tag, x, top + bg.y * g.scale, itemColor(bg));
+      tagEnds.set(origin, x + label.width + 2);
     }
     ctx.restore();
     {
@@ -6186,7 +6311,7 @@ function setup(node) {
     if (event.__yxZoomed) return;
     if ((state.modal && !state.editorOpen) || event.target?.closest?.(".yx-pal-overlay")) return;
     const target = event.target;
-    if (target && target.closest && target.closest(".yx-list,.yx-modal,.yx-editor,.yx-chat-box,.yx-set-box,.yx-tagact-box,.yx-pv-box,textarea,input,select")) return;
+    if (target && target.closest && target.closest(".yx-menu,.yx-list,.yx-modal,.yx-editor,.yx-chat-box,.yx-set-box,.yx-tagact-box,.yx-pv-box,textarea,input,select")) return;
     // 粗筛：指针不在这个节点附近就直接放过（此时不需要任何 DOM 测量）
     if (pointOutsideNode(event)) return;
     const rect = stage.getBoundingClientRect ? stage.getBoundingClientRect() : null;
@@ -6857,6 +6982,7 @@ function setup(node) {
       // 复用已有轮询：暂时离开页面时不空转，重新挂载后只启动一条同步循环。
       if (resumeTickOnMount && canvas.isConnected) {
         resumeTickOnMount = false;
+        state.fitOnMount = true;
         requestAnimationFrame(tick);
       }
       const key = backgroundKey();
@@ -7037,8 +7163,20 @@ function setup(node) {
         data = null;
       }
     }
+    const linkedLayout = info.inputs?.find(slot => slot?.name === LAYOUT_INPUT_NAME && slot.link != null)
+      ?? layoutSlot();
+    const linked = linkedLayout?.link != null;
+    lastLayoutText = null;
+    lastLayoutOk = lastLayoutHadText = false;
+    state.layoutInputStamp = linked ? (data?.layoutInputStamp || "pending") : undefined;
+    // 老档没有来源标记：恢复连线时先采集原文本作为基准，不用它冲掉已存的手动排版。
+    state.restoreLayoutLink = linked ? linkedLayout.link : null;
+    state.adoptLayoutInput = linked && !data?.layoutInputStamp && !!(data?.boxes?.length || readCaption().trim() || data?.summaryPalette?.length);
+    setLayoutOption("exportLayoutSize", data?.exportLayoutSize);
+    setLayoutOption("keepLayoutSize", data?.keepLayoutSize ?? linked);
     syncBoxPromptMode(data?.boxPromptMode);
     restoreCanvas(data);
+    if (wData) wData.value = serialize();
     // 已有的接口原图随工作流恢复时，继续使用存档中的尺寸来源和比例。
     state.socketImageApplied = !!sourceBg()?.url && (inputSlot("导入原图")?.link != null
       || !!info.inputs?.some(slot => slot?.name === "导入原图" && slot.link != null));
@@ -7123,7 +7261,14 @@ function setup(node) {
     if (state.disposed) return originalExecuted?.call?.(this, message);
     try {
       applyOutputs(message);
-      if (message?.dims) {
+      const sync = message?.layout_sync?.[0];
+      if (sync && typeof sync.text === "string" && sync.previous === state.layoutInputStamp && layoutSlot()?.link != null) {
+        // 没有文本控件的执行型上游也会从后端回传。不要把较早排队的结果盖到新输入上。
+        state.adoptLayoutInput = false;
+        state.pendingLayoutSync = sync;
+        syncLayoutSocket();
+      }
+      if (message?.dims && !sync) {
         const [w, h] = message.dims;
         // 只有「自定义尺寸」这档才让后端的尺寸结果改画布。
         // 其它档（按图片原始尺寸 / 按缩放规则）画布由图片和规则算，
@@ -7198,6 +7343,7 @@ function setup(node) {
     clearTimeout(syncBgTimer);
     clearTimeout(restoredImgTimer);
     clearTimeout(zoomPaintTimer);
+    clearTimeout(loadFitTimer);
     clearTimeout(listRelayoutTimer);
     clearTimeout(toastTimer);
     if (paintRaf) cancelAnimationFrame(paintRaf);
@@ -7269,11 +7415,22 @@ function setup(node) {
         }, 0);
       }
       if (isLayoutSlot) {
-        // 换了一个上游文本框：等这一轮连接结算完，立刻按新接入的内容重来一遍
+        const link = ioSlot.link ?? link_info?.id;
+        if (!connected || (state.restoreLayoutLink != null && link != null && link !== state.restoreLayoutLink)) {
+          state.restoreLayoutLink = null;
+          state.adoptLayoutInput = false;
+        }
+        if (state.restoreLayoutLink == null) {
+          lastLayoutText = null;
+          lastLayoutOk = lastLayoutHadText = false;
+          state.pendingLayoutSync = null;
+          state.upstreamLayoutCache = null;
+          state.layoutInputStamp = connected ? "pending" : undefined;
+          if (wData) wData.value = serialize();
+        }
+        // 等连接结算后读取，避免同一帧断开又重接重复覆盖画布。
         afterConnection(() => {
           try {
-            lastLayoutText = null;
-            lastLayoutOk = false;
             normalizeLayoutInputs();
             syncLayoutSocket();
           } catch (error) {
@@ -7299,6 +7456,7 @@ function setup(node) {
       const result = original?.apply(this, args);
       try {
         handler();
+        refreshSizeInfo();
       } catch (error) {
         console.error("[MOSS YXBOX] 参数回调出错", error);
       }
@@ -7453,6 +7611,10 @@ function setup(node) {
     if (probeDue) {
       lastProbeAt = nowTick;
       width = Math.round(stage.clientWidth || 0);
+      if (state.fitOnMount && width && !state.lodOn && state.layoutReady) {
+        layout();
+        scheduleLoadFit(true);
+      }
       // 缩放倍率直接读画布状态（纯数字），不再用 canvas.getBoundingClientRect()：
       // 那个读法每秒 10 次强制同步重排，拖拽/缩放时会一直打断渲染，是掉帧来源之一。
       const zoom = Number(node?.graph?.canvas?.ds?.scale) || 1;
@@ -7726,9 +7888,11 @@ function setup(node) {
   const pngSizeOf = (buffer) => {
     try {
       const all = new Uint8Array(buffer);
-      if (all.length < 24) return null;
+      if (all.length < 33) return null;
       if (!(all[0] === 0x89 && all[1] === 0x50 && all[2] === 0x4e && all[3] === 0x47)) return null;
       const view = new DataView(buffer);
+      // 首块缺失或不是 IHDR 时，偏移 16 可能已经是提示词正文，不能当尺寸。
+      if (view.getUint32(8) !== 13 || view.getUint32(12) !== 0x49484452) return null;
       const width = view.getUint32(16);
       const height = view.getUint32(20);
       return width > 0 && height > 0 ? { width, height } : null;
@@ -7748,14 +7912,14 @@ function setup(node) {
       seen.add(key);
       let parsed = null;
       try {
-        parsed = parseLayoutText(text);
+        parsed = parseLayoutText(text, imageSize && { natW: imageSize.width, natH: imageSize.height });
       } catch (error) {
         parsed = null;
       }
       const count = parsed?.boxes?.length || 0;
       if (!count && !parsed?.summaryPalette?.length) return;
-      const width = Number(parsed?.width) || 0;
-      const height = Number(parsed?.height) || 0;
+      const width = parsed?.hasSize ? parsed.width : imageSize?.width || 0;
+      const height = parsed?.hasSize ? parsed.height : imageSize?.height || 0;
       const size = width >= 8 && height >= 8 ? ` · ${width}×${height}` : "";
       const caption = String(parsed?.caption || "").trim() ? " · 带整体描述" : "";
       const badge = active === true ? "✔ 参与出图 · " : (active === false ? "未参与出图 · " : "");
@@ -7963,7 +8127,7 @@ function setup(node) {
       applyCanvasSize(cand.width, cand.height, true);
     }
     const text = String(cand?.json || "");
-    const ok = text ? applyLayoutText(text, layoutImage) : false;
+    const ok = text ? applyLayoutText(text, layoutImage, true) : false;
     if (!ok) {
       showToast(cand?.captionOnly ? "这段提示词读不出来" : "原图里的画布数据读不出来（可能被截断了）");
       return false;
@@ -7990,19 +8154,7 @@ function setup(node) {
       });
     }
     const rect = (anchorEl || root).getBoundingClientRect();
-    const rootRect = root.getBoundingClientRect();
-    const k = viewScale(root) || 1;
-    const boxW = root.clientWidth || rootRect.width;
-    const boxH = root.clientHeight || rootRect.height;
-    menu.style.display = "block";
-    const mw = menu.offsetWidth || 220;
-    const mh = menu.offsetHeight || 160;
-    let left = (rect.left - rootRect.left) / k;
-    let top = (rect.bottom - rootRect.top) / k + 4;
-    if (left + mw > boxW - 6) left = Math.max(6, boxW - mw - 6);
-    if (top + mh > boxH - 6) top = Math.max(6, boxH - mh - 6);
-    menu.style.left = `${left}px`;
-    menu.style.top = `${top}px`;
+    placeMenu(rect.left, rect.bottom + 4);
   };
 
   // 一份 PNG（来自文件选择或上游导入原图接口）→ 找回布局提示词 + 把图铺成背景图
@@ -8302,10 +8454,10 @@ function setup(node) {
     return JSON.stringify(value);
   };
 
-  const compileLayoutText = () => {
+  const compileLayoutText = (draft = false) => {
     const caption = readCaption();
     const visible = S.boxes.filter((box) => !box.hidden);
-    if (!visible.length) return composeFinalPrompt(caption); // 没有框：后端就是原样输出描述
+    if (!visible.length && !draft) return composeFinalPrompt(caption);
     const W = Math.max(1, S.width);
     const H = Math.max(1, S.height);
     const grid = (value) => Math.max(0, Math.min(1000, roundHalfToEven(value * 1000)));
@@ -8322,7 +8474,7 @@ function setup(node) {
       if (label === "text") item.text = saved.text || "";
       const palette = normalizePalette(box.palette);
       if (palette.length) item.palette = palette;
-      item.bbox = [
+      item.bbox = draft ? [box.x, box.y, box.x + box.w, box.y + box.h].map(Math.round) : [
         Math.floor((y0 * H) / 1000) - Math.floor(H / 2),
         Math.floor((x0 * W) / 1000) - Math.floor(W / 2),
         Math.ceil((y1 * H) / 1000) - Math.floor(H / 2),
@@ -8333,10 +8485,11 @@ function setup(node) {
     const summary = { caption: caption.trim() };
     if (S.summaryPalette.length) summary.palette = S.summaryPalette;
     return composeFinalPrompt(prettyLayoutJson({
+      ...(draft || state.exportLayoutSize ? { width: W, height: H } : {}),
+      ...(draft ? { bbox_coord_space: "abs", bbox_format: "xyxy" } : {}),
       summary,
       items,
-      bbox_coord_space: "abs_centralized",
-      bbox_format: "yxyx",
+      ...(!draft ? { bbox_coord_space: "abs_centralized", bbox_format: "yxyx" } : {}),
     }));
   };
 
@@ -8410,9 +8563,9 @@ function setup(node) {
     const hasBoxes = S.boxes.some((box) => !box.hidden);
     openModal({
       title: "导出布局提示词",
-      hint: hasBoxes
-        ? "下面是节点将要输出的布局提示词（与后端编译结果逐字一致），可复制给模型或 LLM。"
-        : "当前没有可导出的框，导出的就是「整体描述」原文（与节点输出一致）。",
+      hint: !hasBoxes ? "没有可见框，按纯文本输出，不附加宽高。"
+        : state.exportLayoutSize ? "分享格式：已附加实际画布宽高，仍使用中心坐标。直接接模型时建议关闭「导出附带宽高」。"
+          : "标准布局提示词，不含画布宽高。分享时可打开「导出附带宽高」。",
       value: text,
       readonly: true,
       buttons: [
@@ -8696,29 +8849,13 @@ function setup(node) {
         summaryCaption = jsonStringAt(after, captionField.index + captionField[0].length - 1);
       }
     }
-    let widthMatch = src.match(/"width"\s*:\s*(\d+)/);
-    let heightMatch = src.match(/"height"\s*:\s*(\d+)/);
-    // bbox_coord_space / bbox_format 这些声明都写在 JSON 末尾，文本被截断时就一起没了。
-    // 这时不能瞎猜成「左上原点像素」：官方编译格式（abs_centralized + yxyx）的值是
-    // 相对画布中心的偏移，必然出现负数；草稿（左上原点 xyxy）不会。所以只要看到负数，
-    // 就按居中格式处理，画布尺寸用 2×最大绝对偏移倒推 —— 否则按「最大正坐标」估算会把
-    // 整张图的框按两个方向不同倍率拉伸（这正是上游文本截断后框全乱的原因）。
+    // 截断文本只信任数组之前的画布字段，不能把某个对象的宽高当成整图尺寸。
+    const header = src.split(/"(?:items|boxes|elements)"\s*:\s*\[/, 1)[0];
+    const widthMatch = header.match(/"width"\s*:\s*(\d+)\s*(?=[,}])/);
+    const heightMatch = header.match(/"height"\s*:\s*(\d+)\s*(?=[,}])/);
     const declared = /abs_centralized/.test(src) || /"bbox_format"\s*:\s*"yxyx"/.test(src);
     const hasNegative = bboxes.some((entry) => entry.values.some((value) => value < 0));
-    const centered = declared || hasNegative;
-    if (centered && (!widthMatch || !heightMatch)) {
-      let maxAbsX = 0;
-      let maxAbsY = 0;
-      for (const entry of bboxes) {
-        const values = entry.values;
-        maxAbsX = Math.max(maxAbsX, Math.abs(values[1]), Math.abs(values[3]));
-        maxAbsY = Math.max(maxAbsY, Math.abs(values[0]), Math.abs(values[2]));
-      }
-      // 画布宽高必须是 16 的倍数，倒推值对齐到最近的 16 的倍数
-      const snap16 = (value) => Math.max(16, Math.round(value / 16) * 16);
-      if (!widthMatch) widthMatch = maxAbsX > 0 ? [null, String(snap16(maxAbsX * 2))] : null;
-      if (!heightMatch) heightMatch = maxAbsY > 0 ? [null, String(snap16(maxAbsY * 2))] : null;
-    }
+    const centered = declared || (hasNegative && !/"bbox_format"\s*:\s*"xyxy"/.test(src));
     return {
       items,
       width: widthMatch ? Number(widthMatch[1]) : 0,
@@ -8743,6 +8880,14 @@ function setup(node) {
       suffix: whole.slice(end + 1).trim(),
       whole,
     };
+  };
+
+  // 与后端 _layout_dimensions 一致：宽高成对采用，不把单边或对象尺寸拼成画布。
+  const layoutDimensions = (data) => {
+    const source = data.width !== undefined || data.height !== undefined ? data : data.canvas;
+    const pair = [source?.width, source?.height].map(value =>
+      typeof value === "string" && /^[0-9]{1,5}$/.test(value.trim()) ? Number(value) : value);
+    return pair.every(value => Number.isInteger(value) && value >= 16 && value <= MAX_SIZE) ? pair : null;
   };
 
   const parseLayoutText = (raw, sourceImage = null) => {
@@ -8778,62 +8923,30 @@ function setup(node) {
       }
       data.items = alt;
     }
-    const space = String(data.bbox_coord_space || "abs").toLowerCase();
-    const fmt = String(data.bbox_format || "xyxy").toLowerCase();
+    const space = String(data.bbox_coord_space || "abs").trim().toLowerCase();
+    const fmt = String(data.bbox_format || "xyxy").trim().toLowerCase();
     // 草稿如果声明了左下角原点（第一象限），导入时把 y 翻成画布内部的左上原点。
     // 例外：本插件 1.0.3 及更早版本导出的草稿写着 `bbox_origin: bottom-left`，但里面的数字其实是左上原点
     // （当时只有这个标签写错了，数值一直是左上向下）。这种带 `canvas` 包装的老草稿照左上原点读，才不会上下镜像。
     const legacyOwnDraft = !!(data.canvas && data.bbox_origin);
     const bottomLeft = !legacyOwnDraft && /bottom|下/.test(String(data.bbox_origin || "").toLowerCase());
     // 编译后的格式：原点在画布中心、yxyx；其它一律当草稿的左上原点 xyxy 处理
-    const compiled = space.indexOf("centralized") >= 0 || fmt === "yxyx";
-    // 来源尺寸：显式 width/height 优先；没有的话（比如只给 elements 的草稿）按所有 bbox 的最大范围推断
-    let srcW = Math.round(Number(data.width) || Number(data.canvas?.width) || 0);
-    let srcH = Math.round(Number(data.height) || Number(data.canvas?.height) || 0);
-    // 编译格式常不写宽高，中心像素偏移应以原图尺寸解码，不能按最外层框反推。
-    if (compiled && sourceImage) {
-      srcW ||= sourceImage.natW;
-      srcH ||= sourceImage.natH;
-    }
+    const compiled = space.includes("centralized") || ["center", "centre", "abs_center", "canvas_center"].includes(space) || fmt === "yxyx";
+    const dimensions = layoutDimensions(data);
+    // 无尺寸文本按当前画布解码；随 PNG 导入的排版以图片的原始像素为参照。
+    const [srcW, srcH] = dimensions ?? (sourceImage?.natW > 0 && sourceImage?.natH > 0
+      ? [sourceImage.natW, sourceImage.natH] : [S.width, S.height]);
     // 空草稿也可能有整图色板；不要把一份含错误 bbox 的非空布局当成清空指令。
     if (!data.items.length && (summaryPalette.length || caption.trim())) {
-      return { kind: "layout", width: srcW || S.width, height: srcH || S.height, boxes: [],
+      return { kind: "layout", width: srcW, height: srcH, hasSize: !!dimensions, boxes: [],
         caption, summaryPalette, prefix: split.prefix, suffix: split.suffix };
     }
-    if (!srcW || !srcH) {
-      let maxX = 0;
-      let maxY = 0;
-      for (const item of data.items) {
-        if (!item) continue;
-        const values = Array.isArray(item.bbox) && item.bbox.length === 4
-          ? item.bbox.map((value) => Number(value) || 0)
-          : [item.x, item.y,
-            Number(item.x) + Number(item.width ?? item.w ?? 0),
-            Number(item.y) + Number(item.height ?? item.h ?? 0)].map((value) => Number(value) || 0);
-        if (compiled) {
-          maxX = Math.max(maxX, Math.abs(values[1]), Math.abs(values[3]));
-          maxY = Math.max(maxY, Math.abs(values[0]), Math.abs(values[2]));
-        } else {
-          maxX = Math.max(maxX, values[0], values[2]);
-          maxY = Math.max(maxY, values[1], values[3]);
-        }
-      }
-      if (compiled) {
-        srcW = srcW || Math.max(16, Math.round(maxX * 2));
-        srcH = srcH || Math.max(16, Math.round(maxY * 2));
-      } else {
-        srcW = srcW || Math.max(16, Math.round(maxX));
-        srcH = srcH || Math.max(16, Math.round(maxY));
-      }
-    }
-    srcW = Math.max(16, srcW || S.width);
-    srcH = Math.max(16, srcH || S.height);
     const boxes = [];
     for (const item of data.items) {
       if (!item) continue;
       let values = null;
       if (Array.isArray(item.bbox) && item.bbox.length === 4) {
-        values = item.bbox.map((value) => Number(value) || 0);
+        values = item.bbox.map(Number);
       } else if ([item.x, item.y, item.width ?? item.w, item.height ?? item.h]
         .every((value) => Number.isFinite(Number(value)))) {
         // 草稿写法：左上角 + 宽高
@@ -8841,19 +8954,20 @@ function setup(node) {
         const y = Number(item.y);
         values = [x, y, x + Number(item.width ?? item.w), y + Number(item.height ?? item.h)];
       }
-      if (!values) continue;
+      if (!values || !values.every(value => Number.isFinite(value) && Math.abs(value) <= 2147483647)) continue;
       let x1;
       let y1;
       let x2;
       let y2;
       if (compiled) {
         const [ymin, xmin, ymax, xmax] = values;
-        x1 = xmin + srcW / 2;
-        x2 = xmax + srcW / 2;
-        y1 = ymin + srcH / 2;
-        y2 = ymax + srcH / 2;
-        // 反向量化会差 ±1 像素：贴回离它最近的、能还原出同一个 bbox 的像素值
+        x1 = xmin + Math.floor(srcW / 2);
+        x2 = xmax + Math.floor(srcW / 2);
+        y1 = ymin + Math.floor(srcH / 2);
+        y2 = ymax + Math.floor(srcH / 2);
+        // 文本直接使用中心像素偏移，仅原图恢复保留旧的反向量化兼容。
         const snap = (value, size, target, upper) => {
+          if (!sourceImage) return value;
           const base = Math.round(value);
           for (const delta of [0, -1, 1, -2, 2]) {
             const pixel = base + delta;
@@ -8902,60 +9016,12 @@ function setup(node) {
       kind: "layout",
       width: srcW,
       height: srcH,
+      hasSize: !!dimensions,
       summaryPalette, caption,
       boxes,
       prefix: split.prefix,
       suffix: split.suffix,
     };
-  };
-
-  const applyLayoutImport = (parsed, expand) => {
-    const mult = 16;
-    let boxes = parsed.boxes.map((box) => ({ ...box }));
-    let width = parsed.width;
-    let height = parsed.height;
-    if (expand) {
-      const minX = Math.min(0, ...boxes.map((box) => box.x));
-      const minY = Math.min(0, ...boxes.map((box) => box.y));
-      const maxX = Math.max(width, ...boxes.map((box) => box.x + box.w));
-      const maxY = Math.max(height, ...boxes.map((box) => box.y + box.h));
-      const dx = minX < 0 ? Math.ceil(-minX / mult) * mult : 0;
-      const dy = minY < 0 ? Math.ceil(-minY / mult) * mult : 0;
-      if (dx || dy) {
-        boxes = boxes.map((box) => ({ ...box, x: box.x + dx, y: box.y + dy }));
-      }
-      width = Math.max(width, Math.ceil((maxX + dx) / mult) * mult);
-      height = Math.max(height, Math.ceil((maxY + dy) / mult) * mult);
-    }
-    if (wMode) wMode.value = "自定义尺寸";
-    if (wWidth) wWidth.value = clampSize(width);
-    if (wHeight) wHeight.value = clampSize(height);
-    applyCanvasSize(width, height, false);
-    if (parsed.caption || !boxes.length) writeCaption(parsed.caption);
-    // 前置 / 后置跟这份排版一起换（弹窗整段导入时同样按 JSON 区间切出来的那两段）
-    setSideProse(parsed.prefix ?? "", parsed.suffix ?? "");
-    applySideHeights();
-    S.summaryPalette = normalizePalette(parsed.summaryPalette);
-    // items 是「从背景到前景」，列表越靠上越上层，所以倒过来放
-    S.boxes = boxes.reverse().map((box) => ({
-      type: box.type,
-      x: box.x,
-      y: box.y,
-      w: box.w,
-      h: box.h,
-      text: box.text,
-      desc: box.desc,
-      displayColor: box.displayColor,
-      palette: box.palette.slice(),
-      hidden: false,
-      lock: emptyLocks(),
-    }));
-    S.selected.clear();
-    refreshRows();
-    layout();
-    commit();
-    paint();
-    node.graph?.setDirtyCanvas?.(true, true);
   };
 
   // 纯自然语言（没有 items）= 只要整体描述：把上一次 JSON 带进来的框和选择一起清掉，
@@ -8976,7 +9042,9 @@ function setup(node) {
   const openImport = () => {
     openModal({
       title: "导入布局提示词",
-      hint: "可以粘贴：草稿 JSON（abs + xyxy + 宽高）、编译后的 JSON（abs_centralized + yxyx），或纯描述文字。带 ```json 代码块、带前后说明的整段回答也能识别。",
+      hint: "支持草稿 JSON、编译后的布局 JSON 或纯描述。" + (state.keepLayoutSize
+        ? `当前保留画布 ${S.width}×${S.height}；有宽高时分别换算横纵坐标。`
+        : "有有效宽高时按 JSON 还原；没有时使用当前画布解码。"),
       value: "",
       readonly: false,
       buttons: [
@@ -8989,24 +9057,7 @@ function setup(node) {
               status.textContent = parsed.error;
               return;
             }
-            if (parsed.kind === "caption") {
-              setSideProse(parsed.prefix, parsed.suffix);
-              clearBoxesForCaption(parsed.caption, parsed.summaryPalette);
-              close();
-              return;
-            }
-            const overflow = parsed.boxes.filter((box) => box.x < 0 || box.y < 0
-              || box.x + box.w > parsed.width || box.y + box.h > parsed.height);
-            let expand = false;
-            if (overflow.length) {
-              const ask = typeof window.confirm === "function"
-                ? `导入后有 ${overflow.length} 个框超出画布（当前 ${parsed.width}×${parsed.height}）。\n\n`
-                  + "点「确定」＝按内容扩展画布（放大到刚好装下所有框，并对齐 16 的倍数）；\n"
-                  + "点「取消」＝保持当前画布（超出画布的部分会被裁掉）。"
-                : "";
-              expand = !!ask && window.confirm(ask);
-            }
-            applyLayoutImport(parsed, expand);
+            applyParsedLayout(parsed);
             close();
           },
         },
@@ -9106,7 +9157,7 @@ function setup(node) {
       || null;
   };
   // 把「接口直接连的那个节点」换成「真正存着文本的节点」（最多追 4 层，防打转）
-  const resolveTextOrigin = (connected) => {
+  const resolveTextOrigin = (connected, outputSlot = null) => {
     let current = connected;
     const seen = new Set();
     for (let hop = 0; hop < 4 && current; hop += 1) {
@@ -9119,12 +9170,13 @@ function setup(node) {
         continue;
       }
       if (isVirtualSet(current)) {
+        outputSlot = linkOrigin(current.inputs?.find(input => input?.link != null))?.slot ?? null;
         const source = linkedOriginNode(current);
         if (!source) return { origin: current, reason: "set-without-source" };
         current = source;
         continue;
       }
-      return { origin: current, reason: "" };
+      return { origin: current, outputSlot, reason: "" };
     }
     return { origin: current, reason: connected ? "" : "no-origin" };
   };
@@ -9161,7 +9213,7 @@ function setup(node) {
     if (originId == null) return null;
     const connected = (node.graph || app.graph)?.getNodeById?.(originId) || null;
     // 中间隔着「获取点 / 设置点」时，先把来源换成真正存文本的那个节点
-    const resolved = resolveTextOrigin(connected);
+    const resolved = resolveTextOrigin(connected, linkOrigin(slot)?.slot);
     const origin = resolved.origin || connected;
     const textOriginId = Number(origin?.id ?? originId);
     lastTextOrigin = {
@@ -9190,8 +9242,19 @@ function setup(node) {
       }
       return null;
     };
-    // 0) 上游是本插件节点：它的「画布数据」里就有带类型的框，比读文本更准
-    //    （A 的 布局提示词 输出在执行时才出现在 nodeOutputs 里，点运行时读不到也不该丢框）
+    // 串联时读取真正接出的文本，内部画布始终有宽高，不能用它冒充无尺寸的布局提示词。
+    // 只在上游已提交内容改变时编译，避免每 120ms 重编大布局。
+    if (origin?.__yxbox?.compileLayoutText && origin !== node) {
+      const data = origin.widgets?.find(w => w.name === "画布数据")?.value;
+      const caption = origin.widgets?.find(w => w.name === "整体描述" || w.name === "画面描述")?.value;
+      const draft = resolved.outputSlot === 6;
+      const cached = state.upstreamLayoutCache;
+      if (cached?.id === textOriginId && cached.data === data && cached.caption === caption && cached.draft === draft) return cached.text;
+      const text = origin.__yxbox.compileLayoutText(draft);
+      state.upstreamLayoutCache = { id: textOriginId, data, caption, draft, text };
+      return text;
+    }
+    // 不带前端实例的旧节点才退到内部画布。
     const canvasWidget = (origin?.widgets || []).find((item) =>
       String(item?.name || "") === "画布数据" && typeof item?.value === "string" && item.value.trim());
     if (canvasWidget) {
@@ -9202,21 +9265,15 @@ function setup(node) {
         if (captionOfOrigin && captionOfOrigin.value.trim() && !canvasData.caption) {
           canvasData.caption = captionOfOrigin.value;
         }
-        // 画布数据里不存画布尺寸，就从上游的「画布宽 / 画布高」参数补；
-        // 都读不到才退回自己画布的尺寸（这时坐标按等比缩放换算）
-        const originNum = (names) => {
-          for (const name of names) {
-            const widget = (origin?.widgets || []).find((item) => String(item?.name || "") === name);
-            const value = Number(widget?.value);
-            if (Number.isFinite(value) && value > 0) return Math.round(value);
-          }
-          return 0;
-        };
-        canvasData.width = Math.round(Number(canvasData.width) || originNum(["画布宽"]) || S.width);
-        canvasData.height = Math.round(Number(canvasData.height) || originNum(["画布高"]) || S.height);
+        if (resolved.outputSlot !== 6 && !canvasData.exportLayoutSize) {
+          delete canvasData.width;
+          delete canvasData.height;
+        }
         canvasData.bbox_coord_space = "abs";
         canvasData.bbox_format = "xyxy";
         delete canvasData.bgs; // 背景图属于各自节点，不搬过来
+        delete canvasData.layoutInputStamp;
+        delete canvasData.keepLayoutSize;
         return JSON.stringify(canvasData);
       }
     }
@@ -9226,6 +9283,12 @@ function setup(node) {
       ["布局提示词", "布局提示词输出", "layout_prompt", "layoutPrompt", "layout"]);
     if (layoutOut != null) return layoutOut;
 
+    // 输出展示节点的控件可能还停在上轮。AI 节点上的规则文本不是它的输出。
+    if (typeOfNode(origin) === "ImageCaptionNode") return readOutputValue(["caption_text", "text"]);
+    if (typeOfNode(origin) === "easy showAnything") {
+      const output = readOutputValue(["text"]);
+      if (output != null) return output;
+    }
     const widgetsOfOrigin = (origin?.widgets || []).filter(isTextWidget);
     // 2) 像布局 JSON 的文本优先（本插件节点自己那个「布局提示词输入」里可能是上一手的 JSON）
     const looksLayout = (item) => {
@@ -9248,13 +9311,17 @@ function setup(node) {
     return readOutputValue(["text", "string", "STRING", "output", "anything", "value"]);
   };
 
-  // 和 openImport 走同一个解析器；区别是这里按「当前画布」等比缩放，不反过来改画布尺寸
-  const applyLayoutText = (text, bg = null) => {
+  const applyLayoutText = (text, bg = null, fromImage = !!bg) => {
     const parsed = parseLayoutText(text, bg);
     if (parsed.error) {
       console.warn("[MOSS YXBOX] 布局提示词导入失败：", parsed.error);
       return false;
     }
+    return applyParsedLayout(parsed, bg, fromImage);
+  };
+
+  // 手动与接口导入只走这一条路径；PNG 的画布已由原图联动确定，不应用文本开关。
+  const applyParsedLayout = (parsed, bg = null, fromImage = false) => {
     if (parsed.kind === "caption") {
       // 上游换成普通自然语言提示词：只留整体描述，把上一份 JSON 的框清掉；
       // 前后缀也一并清空，免得留下上一份 JSON 的尾巴
@@ -9264,23 +9331,33 @@ function setup(node) {
     }
     const srcW = Math.max(1, Number(parsed.width) || S.width);
     const srcH = Math.max(1, Number(parsed.height) || S.height);
+    if (!fromImage && parsed.hasSize && !state.keepLayoutSize) {
+      if (lastSnap && wMode?.value !== MODE_CUSTOM) {
+        lastSnap = { ...captureSnapshot(), restoreSizeMode: true };
+      }
+      if (wMode) wMode.value = MODE_CUSTOM;
+      applyCanvasSize(srcW, srcH, false);
+      syncSizeWidgets(); // 同尺寸也需要同步自定义宽高，不能留下旧参数。
+    }
     const rect = bg?.image
       ? fittedImageRect(bg.image, bg.x, bg.y, bg.w, bg.h, wFit?.value)
       : { x: 0, y: 0, w: S.width, h: S.height };
     const sx = rect.w / srcW;
     const sy = rect.h / srcH;
+    let overflow = 0;
     const boxes = parsed.boxes.map((box) => {
       const left = Math.round(rect.x + box.x * sx);
       const top = Math.round(rect.y + box.y * sy);
       const x = clamp(left, 0, Math.max(0, S.width - 8));
       const y = clamp(top, 0, Math.max(0, S.height - 8));
-      // 只对随图导入的框扣除裁掉的部分，不改变独立布局输入的边界处理。
-      const w = clamp(Math.round(box.w * sx) + (bg ? Math.min(0, left) : 0), 8, S.width - x);
-      const h = clamp(Math.round(box.h * sy) + (bg ? Math.min(0, top) : 0), 8, S.height - y);
+      if (box.x < 0 || box.y < 0 || box.x + box.w > srcW || box.y + box.h > srcH) overflow++;
+      const w = clamp(Math.round(box.w * sx) + Math.min(0, left), 8, S.width - x);
+      const h = clamp(Math.round(box.h * sy) + Math.min(0, top), 8, S.height - y);
       return { ...box, x, y, w, h };
     });
     S.summaryPalette = normalizePalette(parsed.summaryPalette);
-    if (parsed.caption || !boxes.length) writeCaption(parsed.caption);
+    // 文本导入与本轮后端输出一致，空描述也要替换旧值；PNG 仍沿用原来的兼容逻辑。
+    if (!fromImage || parsed.caption || !boxes.length) writeCaption(parsed.caption);
     // items 是「从背景到前景」，列表越靠上越上层，所以倒过来放
     S.boxes = boxes.reverse().map((box) => ({
       type: box.type,
@@ -9303,6 +9380,9 @@ function setup(node) {
     commit();
     paint();
     node.graph?.setDirtyCanvas?.(true, true);
+    if (overflow && !fromImage) {
+      showToast(`${overflow} 个框越界，已限制在画布内。` + (parsed.hasSize ? "" : "未提供有效宽高，请核对当前尺寸。"));
+    }
     return true;
   };
 
@@ -9323,6 +9403,13 @@ function setup(node) {
     node.graph?.setDirtyCanvas?.(true, true);
   };
 
+  // 和 nodes.py 的 _layout_stamp 一致。只保存文本的变更标记，不复制整份上游提示词。
+  const layoutStamp = text => {
+    const bytes = new TextEncoder().encode(text.replace(/\r\n?/g, "\n").trim());
+    let hash = 2166136261;
+    for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619) >>> 0;
+    return `${bytes.length}:${hash}`;
+  };
   let lastLayoutText = null;
   let lastLayoutOk = false;
   let lastLayoutTry = 0;
@@ -9332,7 +9419,7 @@ function setup(node) {
   let lastLayoutHadText = false;
   // 最近一次读文本时的来源信息（读不到 / 解析不了时用来提示到底卡在哪）
   let lastTextOrigin = { reason: "", label: "", type: "" };
-  const syncLayoutSocket = () => {
+  const syncLayoutSocket = (executedText = null) => {
     // 连接变化和 executed 事件也会直接调用这里；编辑结束后下一轮自动同步。
     if (state.disposed || state.editorOpen || state.cancelPalette) return;
     // 先清掉旧工作流留下的重复槽位，保证下面拿到的是真正接着线的那一个
@@ -9342,11 +9429,14 @@ function setup(node) {
       lastLayoutText = null;
       lastLayoutOk = false;
       lastLayoutHadText = false;
+      state.upstreamLayoutCache = null;
       lastTextOrigin = { reason: "", label: "", type: "" };
       noteLayout("");
       return;
     }
-    const text = upstreamLayoutText();
+    const pending = state.pendingLayoutSync;
+    state.pendingLayoutSync = null;
+    const text = executedText ?? (pending && pending.previous === state.layoutInputStamp ? pending.text : upstreamLayoutText());
     if (text == null) {
       noteLayout(layoutNoteForReason());
       return;
@@ -9357,6 +9447,18 @@ function setup(node) {
       if (lastLayoutOk || Date.now() - lastLayoutTry < 1200) return;
     }
     lastLayoutTry = Date.now();
+    const stamp = layoutStamp(text);
+    if (state.adoptLayoutInput || stamp === state.layoutInputStamp) {
+      state.adoptLayoutInput = false;
+      lastLayoutText = text;
+      lastLayoutOk = true;
+      lastLayoutHadText = !!text.trim();
+      if (state.layoutInputStamp !== stamp) {
+        state.layoutInputStamp = stamp;
+        if (wData) wData.value = serialize();
+      }
+      return;
+    }
     if (!text.trim()) {
       // 执行中读到的空串不算数：上游这一轮可能还没产出文本，
       // 这时候清画布会把上一轮导进来的框和用户手画的框一起清掉。
@@ -9365,13 +9467,18 @@ function setup(node) {
       lastLayoutText = text;
       lastLayoutOk = true;
       lastLayoutHadText = false;
+      state.layoutInputStamp = stamp;
       if (wasText) clearFromSocket();
+      if (wData) wData.value = serialize();
       return;
     }
     lastLayoutHadText = true;
     lastLayoutText = text;
+    const previousStamp = state.layoutInputStamp;
+    state.layoutInputStamp = stamp;
     lastLayoutOk = applyLayoutText(text);
     if (!lastLayoutOk) {
+      state.layoutInputStamp = previousStamp;
       noteLayout(lastTextOrigin.reason
         ? layoutNoteForReason()
         : `读到「${lastTextOrigin.label || "上游"}」的内容，但不是能识别的布局或描述`);
@@ -9399,7 +9506,10 @@ function setup(node) {
       const looks = ids.includes(String(origin))
         || (realOrigin != null && ids.includes(String(realOrigin)));
       if (!looks) return;
-      syncLayoutSocket();
+      const value = detail.output?.text;
+      const fresh = Array.isArray(value) ? value[0] : value;
+      if (typeof fresh === "string" && fresh.trim()) state.adoptLayoutInput = false;
+      syncLayoutSocket(typeof fresh === "string" && fresh.trim() ? fresh : null);
     } catch (error) {
       console.warn("[MOSS YXBOX] 上游执行后同步布局失败", error);
     }
@@ -9675,8 +9785,9 @@ function setup(node) {
         check.type = "checkbox";
         check.checked = false;
         checkRow.appendChild(check);
-        checkRow.appendChild(el("span", null, "同时保存背景图的图片地址（下次加载按地址把图补回那一行；文件被移走或删掉时只提示、不失败）"));
+        checkRow.appendChild(el("span", null, "同时保存背景图地址"));
         card.appendChild(checkRow);
+        card.appendChild(el("p", null, "只记录地址，不复制图片文件；预设不包含「原图」行。文件被移走或删除时会提示。"));
 
         const folderRow = el("div", "yx-form");
         folderRow.appendChild(el("span", "yx-form-label", "存到文件夹"));
@@ -10312,7 +10423,10 @@ function setup(node) {
             + ` · 长任务 ${longCount}次/${longMs}ms · ${frames}fps · 恢复 ${Math.round(d.configureMs || 0)}ms`;
           globalThis.__yxLastPerf = text;
           for (const span of globalThis.__yxSpans || []) {
-            if (span && span.isConnected !== false) span.textContent = text;
+            if (span && span.isConnected !== false && span.textContent !== text) {
+              span.textContent = text;
+              span.title = text;
+            }
           }
         } catch (_error) { /* 忽略 */ }
       }, 1000);
@@ -10961,6 +11075,62 @@ const editorState = {
 .yx-set-sep{background:#2b3444;}
 .yx-pv-body{background:#0e1219;border-radius:10px;}
 .yx-pv-img{border-radius:8px;box-shadow:0 8px 26px rgba(0,0,0,.5);}
+/* 跟随可拖动的编辑库大小，不缩短大窗口的描述区。 */
+.yx-editor{box-sizing:border-box;container:yx-editor / size;}
+.yx-editor-head,.yx-editor-foot{flex:none;}
+.yx-editor-count,.yx-editor-note,.yx-editor-fhint{color:#a9b8cc;}
+.yx-editor-count,.yx-editor-note{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.yx-editor-obj-on .yx-editor-objnum{font-weight:700;color:#d4e4ff;}
+.yx-editor-sync{padding-left:10px;border-left:1px solid #414d60;color:#bad2f6;white-space:nowrap;}
+.yx-editor-sync + button + button{margin-right:4px;}
+.yx-editor-foot .yx-tag-act-warn{color:#ff9b98;border-color:#a14c49;background:#402224;}
+.yx-editor-taghead .yx-tag-tabs{flex:0 1 auto;min-width:0;overflow-x:auto;scrollbar-width:thin;overscroll-behavior:contain;}
+.yx-tag-tabs > button{flex:none;}
+.yx-tag-tabs .yx-tag-tabadd{width:auto;padding:0 6px;white-space:nowrap;font-size:11px;}
+.yx-tag-title{flex:1 5 auto;}
+.yx-tag-row:empty{display:none;}
+.yx-tag-crow{min-width:0;}
+.yx-tag-row{flex-wrap:wrap;}
+.yx-tag-card-thumb .yx-tag-thumb,.yx-tag-card-thumb .yx-tag-pv-add{margin-left:0;}
+.yx-tag-lv3head .yx-tag-lvlab{overflow:hidden;text-overflow:ellipsis;}
+.yx-tag-lv3count{white-space:nowrap;}
+.yx-bk-modal .yx-set-title{margin-right:auto;}
+.yx-bk-modal .yx-set-foot{display:flex;justify-content:flex-end;padding:6px 12px 10px;}
+@container yx-editor (max-height:740px){
+  .yx-editor-topwrap{padding-block:6px;}
+  .yx-editor-area{height:124px;min-height:88px;}
+  .yx-editor-left{max-height:150px;}
+  .yx-editor .yx-pal-tools{padding-block:4px;}
+  .yx-editor-tags{padding-block:5px;gap:4px;}
+  .yx-editor-foot{padding-block:7px;}
+  .yx-tag-row > .yx-tag-crow{flex-direction:row;align-items:flex-start;border:0;padding:1px;gap:6px;}
+  .yx-tag-crow .yx-tag-lvlab{font-size:11px;line-height:20px;}
+  .yx-tag-card-thumb{max-width:96px;margin-inline:auto;}
+}
+@container yx-editor (max-height:650px){
+  .yx-editor-body:has(.yx-tag-pv input:checked) .yx-editor-area{height:88px;}
+  .yx-editor-body:has(.yx-tag-pv input:checked) .yx-editor-left{max-height:114px;}
+  .yx-tag-card-thumb{max-width:64px;}
+}
+@container yx-editor (max-height:580px){
+  .yx-editor-area{height:78px;min-height:60px;}
+  .yx-editor-left{max-height:104px;}
+  .yx-editor-head,.yx-editor-foot{padding-block:5px;}
+}
+@container yx-editor (max-width:910px){
+  .yx-editor-left{width:190px;}
+  .yx-editor-fields .yx-editor-field:nth-child(2){flex-basis:36%;}
+  .yx-editor-foot{gap:6px;padding-inline:9px 16px;}
+  .yx-editor-foot .yx-editor-btn{padding-inline:8px;}
+  .yx-editor-note{white-space:normal;line-height:1.35;}
+}
+@container yx-editor (max-width:700px){
+  .yx-editor-foot,.yx-editor-head{flex-wrap:wrap;gap:4px;}
+  .yx-editor-note{flex-basis:100%;}
+  .yx-editor-left{width:28%;}
+  .yx-editor-fieldbar{gap:3px;}
+  .yx-editor-fhint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+}
 `;
 
   const ensureEditorStyle = () => {
@@ -11344,8 +11514,11 @@ const tagRows = () => {
       for (const add of tagOver.added[keySeries(series)] || []) {
         const key = keyChar(add.t);
         if (overIsRemoved(key)) continue;
-        if (q && !lowerOf(add.t).includes(q)) continue;
-        push({ key, tag: add.t, cn: add.cn || "", mid: add.app || "", kind: "chars", lib, cat: series, series, appearance: add.app || "", clothing: add.cloth || "" });
+        const renamed = overRename(key);
+        const tag = renamed?.t || add.t, cn = renamed?.cn ?? add.cn ?? "";
+        const appearance = renamed?.app ?? add.app ?? "", clothing = renamed?.cloth ?? add.cloth ?? "";
+        if (q && ![tag, cn, appearance, clothing, series].some(value => lowerOf(value).includes(q))) continue;
+        push({ key, tag, cn, mid: appearance, kind: "chars", lib, cat: series, series, appearance, clothing });
       }
     }
     return out;
@@ -11404,17 +11577,23 @@ const tagRows = () => {
       }
     }
   }
-  const addedSubs = subKeys.size
-    ? Array.from(subKeys).map((key) => tagSubPair(key))
-    : Array.from(tagLib.catSel).map((catName) => [catName, "未分类"]);
+  // 不限定二级分类时，手动添加到各子类的标签也参与当前范围的搜索。
+  const addedSubs = subKeys.size ? Array.from(subKeys, tagSubPair) : Object.keys(tagOver.added)
+    .filter(key => key.startsWith("tags|sub|"))
+    .map(key => key.split("|").slice(2));
   for (const pair of addedSubs) {
     const catName = pair[0];
     const subName = pair[1];
     if (!catName || !subName) continue;
+    if (tagLib.catSel.size && !tagLib.catSel.has(catName)) continue;
+    if (overIsRemoved(keyCat("tags", catName)) || overIsRemoved(keySub("tags", catName, subName))) continue;
     for (const add of tagOver.added[keySub("tags", catName, subName)] || []) {
       const key = keyTag("tags", catName, subName, add.t);
       if (overIsRemoved(key)) continue;
-      push({ key, tag: add.t, cn: add.cn || "", mid: subName, kind: "tags", lib: "tags", cat: catName, sub: subName });
+      const renamed = overRename(key);
+      const tag = renamed?.t || add.t, cn = renamed?.cn ?? add.cn ?? "";
+      if (q && !lowerOf(tag).includes(q) && !lowerOf(cn).includes(q)) continue;
+      push({ key, tag, cn, mid: subName, kind: "tags", lib: "tags", cat: catName, sub: subName });
     }
   }
   return out;
@@ -11474,6 +11653,15 @@ const tagLibDeleteKeys = (keys) => {
   const list = Array.from(new Set(keys || []));
   if (!list.length) return;
   editorPushUndo();
+  // 收藏保留了来源 key；在这里删除只能移出收藏，不能删除原库的同名对象。
+  if (tagLib.lib === "mine") {
+    const remove = new Set(list);
+    tagOver.fav = tagLibFavList().filter(row => !remove.has(row.key || keyMine(row.t)));
+    tagLibSel.clear();
+    saveTagOver();
+    renderTagLib();
+    return;
+  }
   for (const item of list) {
     const parts = item.split("|");
     const head = parts[0];
@@ -11579,21 +11767,24 @@ const tagLibTwoStep = (() => {
 // 删除就地二次确认：第一次点变红色「确认」，第二次才真删
 const armConfirm = (btn, onConfirm, text) => {
   if (!btn) return false;
+  btn.__yxDisarm?.();
   const label = text || "确认";
   const old = btn.textContent;
   btn.__yxArmed = true;
   btn.textContent = label;
   btn.classList.add("yx-tag-act-warn");
-  const timer = setTimeout(() => {
-    btn.__yxArmed = false;
-    btn.textContent = old;
-    btn.classList.remove("yx-tag-act-warn");
-  }, 4000);
-  btn.__yxArmRun = () => {
+  const disarm = () => {
     clearTimeout(timer);
     btn.__yxArmed = false;
+    btn.__yxArmRun = null;
+    btn.__yxDisarm = null;
     btn.textContent = old;
     btn.classList.remove("yx-tag-act-warn");
+  };
+  const timer = setTimeout(disarm, 4000);
+  btn.__yxDisarm = disarm;
+  btn.__yxArmRun = () => {
+    disarm();
     onConfirm();
   };
   return true;
@@ -12401,13 +12592,14 @@ const showTagActsFloat = (row, card) => {
     hideTagActsFloat();
     openTagMoveDialog([row.key], row.tag);
   });
-  const del = add("删除", "删除这个标签（再点一次确认）", () => {});
+  const del = add(row.lib === "mine" ? "移出收藏" : "删除", "再点一次确认，仅处理当前标签", () => {});
   del.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (del.__yxArmed) return del.__yxArmRun();
     armConfirm(del, () => {
       hideTagActsFloat();
       tagLibDeleteKeys([row.key]);
-    }, "删除");
+    }, "确认");
   });
   bar.style.display = "flex";
   const rect = card.getBoundingClientRect();
@@ -12491,7 +12683,9 @@ const paintTagCardGrid = (rows, hostArg) => {
   tagLib.gridHost = host;
   tagLib.gridShown = 0;
   if (!rows.length) {
-    host.appendChild(el("div", "yx-tag-empty", tagLib.q ? "没有匹配的标签" : "这一层还没有内容，点右上「＋ 新增」加一个"));
+    const chooseSeries = tagLib.lib === "chars" && !tagLib.seriesSel.size;
+    const message = chooseSeries ? "请先点选上方的作品系列，再查看角色。" : tagLib.q ? "没有匹配的标签" : "这一层还没有内容";
+    host.appendChild(el("div", "yx-tag-empty", message));
     return;
   }
   appendTagCards(rows, host, 0, Math.min(TAG_PAGE, rows.length));
@@ -12523,11 +12717,26 @@ const tagLibCountLabel = () => {
 const renderTagLib = () => {
   const dom = tagLib.dom;
   if (!dom) return;
+  // 页签、筛选、勾选或撤销改变后，旧的确认绝不能继续指向原来的对象。
+  hideTagActsFloat();
+  const controls = editorState.dom;
+  controls?.delSelBtn.__yxDisarm?.();
+  if (dom.renderedLib !== tagLib.lib) {
+    tagLibSel.clear();
+    dom.renderedLib = tagLib.lib;
+    dom.scroll.scrollTop = 0;
+  }
+  if (controls) {
+    controls.selCheck.checked = tagLib.selectMode;
+    controls.selLabel.textContent = tagLib.selectMode ? `标签已选 ${tagLibSel.size} 项` : "选择标签";
+    controls.moveSelBtn.disabled = controls.delSelBtn.disabled = !tagLibSel.size;
+    controls.delSelBtn.textContent = tagLib.lib === "mine" ? "移出收藏" : "删除";
+  }
   tagLibRefreshHeader();
   if (!dom.cards) return;
   const lib = tagLib.lib;
   dom.search.placeholder = lib === "chars"
-    ? "搜索：角色英文名 / 中文别名 / 外貌 tag"
+    ? (tagLib.seriesSel.size ? "搜索作品系列或已选系列中的角色 / 别名 / 外貌" : "先搜索并点选作品系列，再搜索其中的角色（可多选系列）")
     : lib === "mine" || lib.startsWith("lib:")
       ? "搜索：英文 tag / 中文说明"
       : "搜索：英文 tag / 中文说明（当前分类内）";
@@ -12642,18 +12851,23 @@ const renderTagLib = () => {
   const rows = tagRows();
   const head = el("div", "yx-tag-lv3head");
   head.appendChild(el("span", "yx-tag-lvlab yx-tag-lv3lab", tagLibCountLabel()));
-  head.appendChild(el("span", "yx-tag-lv3count", "共 " + rows.length + " 个"));
+  const scope = lib === "tags" ? (tagLib.subSel.size ? `已选 ${tagLib.subSel.size} 个子类` : tagLib.catSel.size ? `已选 ${tagLib.catSel.size} 个分类` : "全部分类") : "";
+  head.appendChild(el("span", "yx-tag-lv3count", `${scope ? scope + " · " : ""}${tagLib.q.trim() ? "匹配" : "共"} ${rows.length} 个`));
   const spacer = el("span", "yx-tag-lv3space");
   head.appendChild(spacer);
   if (!tagLib.selectMode) {
-    const add = el("button", "yx-chip yx-tag-cadd", "＋ 新增");
+    const add = el("button", "yx-chip yx-tag-cadd", lib === "mine" ? "＋ 新增收藏" : lib === "chars" ? (tagLib.series ? "＋ 新增角色" : "＋ 新增系列") : "＋ 新增");
     add.type = "button";
     add.title = "往这一层加一个标签";
     add.addEventListener("click", () => {
 
       if (tagLib.lib.startsWith("lib:")) openLibAddDialog();
-      else if (tagLib.lib === "chars") tagLibAddDialog("chars", tagLib.series || tagLib.cat || "", "");
-      else tagLibAddDialog("tags", tagLib.cat, tagLib.sub || "未分类");
+      else if (lib === "mine") tagLibAddDialog("mine", "", "");
+      else if (lib === "chars") tagLibAddDialog("chars", tagLib.series || "", "");
+      else {
+        const [cat, sub] = tagLib.subSel.size ? tagSubPair(tagLib.subSel.values().next().value) : [tagLib.cat, "未分类"];
+        tagLibAddDialog("tags", cat, sub);
+      }
     });
     head.appendChild(add);
   }
@@ -12673,15 +12887,17 @@ const libDeepCopy = (lib) => JSON.parse(JSON.stringify({ name: lib.name, levels:
 const openLibMenu = (libId, x, y) => {
   const found = libById(libId);
   if (!found) return;
-  const old = document.getElementById("yx-lib-menu");
-  if (old) old.remove();
+  tagLib.closeLibMenu?.();
+  document.getElementById("yx-lib-menu")?.remove();
   const menu = el("div", "yx-mini-menu");
   menu.id = "yx-lib-menu";
   menu.style.position = "fixed";
-  menu.style.left = Math.max(8, Math.round(x)) + "px";
-  menu.style.top = Math.max(8, Math.round(y)) + "px";
   menu.style.zIndex = "100007";
-  const closeMenu = () => { try { menu.remove(); } catch (error) { /* 忽略 */ } };
+  const closeMenu = () => {
+    document.removeEventListener("pointerdown", away, true);
+    menu.remove();
+    if (tagLib.closeLibMenu === closeMenu) tagLib.closeLibMenu = null;
+  };
   const item = (label, run) => {
     const btn = el("button", "yx-mini-item", label);
     btn.type = "button";
@@ -12698,8 +12914,8 @@ const openLibMenu = (libId, x, y) => {
     if (next == null) return;
     const name = String(next).trim();
     if (!name) { showToast("名称不能为空"); return; }
-    found.name = name;
     editorPushUndo();
+    found.name = name;
     saveTagOver();
     tagLibRefreshHeader();
     renderTagLib();
@@ -12709,8 +12925,8 @@ const openLibMenu = (libId, x, y) => {
     copy.id = "lib" + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
     copy.name = found.name || "库";
     tagOver.libs = tagOver.libs || [];
-    tagOver.libs.push(copy);
     editorPushUndo();
+    tagOver.libs.push(copy);
     saveTagOver();
     tagLib.lib = "lib:" + copy.id;
     syncTagLegacy();
@@ -12719,8 +12935,8 @@ const openLibMenu = (libId, x, y) => {
     showToast("已复制为同名库");
   });
   const runDelete = () => {
-    tagOver.libs = (tagOver.libs || []).filter((lib) => lib.id !== libId);
     editorPushUndo();
+    tagOver.libs = (tagOver.libs || []).filter((lib) => lib.id !== libId);
     saveTagOver();
     if (tagLib.lib === "lib:" + libId) { tagLib.lib = "tags"; syncTagLegacy(); }
     tagLibRefreshHeader();
@@ -12737,20 +12953,26 @@ const openLibMenu = (libId, x, y) => {
   });
   menu.appendChild(delBtn);
   document.body.appendChild(menu);
+  menu.style.left = `${clamp(x, 8, Math.max(8, window.innerWidth - menu.offsetWidth - 8))}px`;
+  menu.style.top = `${clamp(y, 8, Math.max(8, window.innerHeight - menu.offsetHeight - 8))}px`;
   const away = (event) => {
     if (menu.contains(event.target)) return;
     closeMenu();
-    document.removeEventListener("pointerdown", away, true);
   };
-  setTimeout(() => document.addEventListener("pointerdown", away, true), 0);
+  tagLib.closeLibMenu = closeMenu;
+  document.addEventListener("pointerdown", away, true);
 };
 
 const tagLibRefreshHeader = () => {
   const head = tagLib.head;
   if (!head) return;
+  const previous = head.querySelector(".yx-tag-tabs");
+  const scrollLeft = previous?.scrollLeft || 0;
+  const changed = previous?.dataset.lib !== tagLib.lib;
   head.textContent = "";
-  head.appendChild(el("span", "yx-tag-title", "Tag 库 · 点文字插入到光标处"));
+  head.appendChild(el("span", "yx-tag-title", tagLib.selectMode ? "Tag 库 · 勾选要移动或删除的项目" : "Tag 库 · 点文字插入到光标处"));
   const tabs = el("div", "yx-tag-tabs");
+  tabs.dataset.lib = tagLib.lib;
   const entries = [{ id: "tags", name: "原始标签" }, { id: "chars", name: "角色库" }, { id: "mine", name: "收藏" }]
     .concat(libList().map((lib) => ({ id: "lib:" + lib.id, name: lib.name })));
   for (const item of entries) {
@@ -12769,7 +12991,7 @@ const tagLibRefreshHeader = () => {
     }
     tabs.appendChild(btn);
   }
-  const addLib = el("button", "yx-tag-tabadd", "＋");
+  const addLib = el("button", "yx-tag-tabadd", "＋ 新建库");
   addLib.type = "button";
   addLib.title = "新建一个库（可以设置层级数；和 原始标签 / 角色库 / 收藏 并列）";
   addLib.addEventListener("click", tagLibAddLibrary);
@@ -12796,6 +13018,10 @@ const tagLibRefreshHeader = () => {
     retry.addEventListener("click", loadPreviewStore);
     head.appendChild(retry);
   }
+  if (changed && entries.length > 3) {
+    const active = tabs.querySelector(".yx-tag-tab-on");
+    if (active) tabs.scrollLeft = active.offsetLeft - tabs.offsetLeft - 6;
+  } else if (scrollLeft) tabs.scrollLeft = scrollLeft;
 };
 
 const tagLibPick = (id) => {
@@ -12817,9 +13043,14 @@ const tagLibSelectMode = (on) => {
 
 const tagLibSelectionAction = (kind, btn) => {
   const keys = Array.from(tagLibSel);
-  if (!keys.length) { showToast("先打开「选择」并选中对象"); return; }
-  if (kind === "move") { openTagMoveDialog(keys, keys.length + " 个对象"); return; }
+  if (!keys.length) { showToast("先打开「选择标签」并勾选要处理的项目"); return; }
+  if (kind === "move") {
+    editorState.dom?.delSelBtn.__yxDisarm?.();
+    openTagMoveDialog(keys, keys.length + " 个对象"); return;
+  }
+  const lib = tagLib.lib;
   const run = () => {
+    if (lib !== tagLib.lib || !tagLib.selectMode || keys.length !== tagLibSel.size || keys.some(key => !tagLibSel.has(key))) return;
     const all = [];
     for (const key of keys) all.push.apply(all, collectKeys(key));
     tagLibDeleteKeys(all);
@@ -12828,7 +13059,7 @@ const tagLibSelectionAction = (kind, btn) => {
   };
   if (!btn) { run(); return; }
   if (btn.__yxArmed && btn.__yxArmRun) { btn.__yxArmRun(); return; }
-  armConfirm(btn, run, "确认删除");
+  armConfirm(btn, run, lib === "mine" ? "确认移出" : "确认删除");
 };
 
 const openTagAction = (kind, row) => {
@@ -12843,10 +13074,12 @@ const buildTagLib = (host) => {
   search.type = "search";
   let timer = 0;
   search.addEventListener("input", () => {
+    editorState.dom?.delSelBtn.__yxDisarm?.();
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = 0;
       tagLib.q = search.value || "";
+      scroll.scrollTop = 0;
       renderTagLib();
     }, 180);
   });
@@ -13178,10 +13411,10 @@ const renderStorageSettings = (host) => {
     "改路径后，新的存档会写到新目录；旧目录里的文件不会自动搬过去（想搬就先把旧目录文件拷过去再改）。"));
 
   host.appendChild(el("div", "yx-set-sep", ""));
-  host.appendChild(el("div", "yx-set-lab", "备份 / 恢复"));
+  host.appendChild(el("div", "yx-set-lab", "插件存档备份与恢复"));
   const ioRow = el("div", "yx-set-row");
   const names = ["presets", "editor", "tags_custom", "preview_index", "config"];
-  const exportBtn = el("button", "yx-chip", "导出全部存档");
+  const exportBtn = el("button", "yx-chip", "导出插件存档");
   exportBtn.type = "button";
   exportBtn.title = "导出预设、编辑库偏好、自定义标签、预览图索引和存档设置；不含图片文件";
   exportBtn.addEventListener("click", async () => {
@@ -13205,7 +13438,7 @@ const renderStorageSettings = (host) => {
     }
   });
   ioRow.appendChild(exportBtn);
-  const importBtn = el("button", "yx-chip", "导入备份");
+  const importBtn = el("button", "yx-chip", "导入插件存档");
   importBtn.type = "button";
   importBtn.addEventListener("click", () => {
     const inp = el("input", "");
@@ -13242,7 +13475,7 @@ const renderStorageSettings = (host) => {
   ioRow.appendChild(importBtn);
   host.appendChild(ioRow);
   host.appendChild(el("div", "yx-set-note",
-    "换电脑时用它把预设、自定义 tag、预览图索引一起带过去；别把含私人数据的备份分享给别人。"));
+    "包含预设、编辑库偏好、自定义标签、预览图索引和存档设置。不含图片文件或浏览器配色方案。备份可能含私人信息，请勿公开分享。"));
 };
 
 const renderEditorSettings = () => {
@@ -13292,7 +13525,7 @@ const renderEditorSettings = () => {
     dom.body.appendChild(row);
     dom.body.appendChild(el("div", "yx-set-sep", ""));
     dom.body.appendChild(el("div", "yx-set-note",
-      "对象列表里勾选要编辑的框；描述/文字的修改会实时显示在画布上，但只有点「应用并关闭」才写进节点，直接关掉不保存。"));
+      "点击对象行切换编辑目标，描述和文字只改当前框。框内容和配色需点「应用并关闭」；标签库改动独立保存。"));
   } else {
     const host = el("div", "");
     dom.body.appendChild(host);
@@ -13369,6 +13602,7 @@ const editorApplySnapshot = (snap) => {
     tagOver.added = data.added && typeof data.added === "object" ? data.added : {};
     tagLib.mine = tagOver.mine;
     tagLib.libs = tagOver.libs;
+    if (tagLib.lib.startsWith("lib:") && !libById(tagLib.lib.slice(4))) libPick("tags");
     tagLibSel.clear();
     saveTagOver();
     renderTagLib();
@@ -13881,14 +14115,14 @@ const buildEditor = () => {
       saveEditorPrefs();
     });
     head.appendChild(tipBtn);
-    const backupBtn = el("button", "yx-chip yx-editor-bkbtn", "备份与恢复");
+    const backupBtn = el("button", "yx-chip yx-editor-bkbtn", "Tag 库备份");
     backupBtn.type = "button";
     backupBtn.title = "备份 / 恢复 / 导入 Tag 库（只针对 Tag 库，不含框对象）";
     backupBtn.addEventListener("click", () => openTagBackup());
     head.appendChild(backupBtn);
     const closeX = el("button", "yx-chip yx-editor-xbtn", "×");
     closeX.type = "button";
-    closeX.title = "关闭（不保存未应用的改动）";
+    closeX.title = "放弃框内容与配色预览，标签库改动独立保存";
     closeX.addEventListener("click", () => closePromptEditor(false));
     head.appendChild(closeX);
     head.style.cursor = "move";
@@ -13937,7 +14171,7 @@ const buildEditor = () => {
     const topWrap = el("div", "yx-editor-topwrap");
     // 左：对象列表（固定，不随 Tag 区滚动）
     const left = el("div", "yx-editor-col yx-editor-left");
-    left.appendChild(el("div", "yx-editor-colhead", "框对象（勾选＝本次要编辑的）"));
+    left.appendChild(el("div", "yx-editor-colhead", "框对象 · 点击行切换编辑目标"));
     const objList = el("div", "yx-editor-objs");
     left.appendChild(objList);
     topWrap.appendChild(left);
@@ -13988,7 +14222,8 @@ const buildEditor = () => {
     panel.appendChild(body);
 
     const foot = el("div", "yx-editor-foot");
-    const note = el("div", "yx-editor-note", "");
+    const note = el("div", "yx-editor-note", "框内容和配色需点应用；标签库独立保存");
+    note.title = "还原或关闭不保存只放弃框内容和配色预览，不会回退标签库改动。";
     foot.appendChild(note);
     const undoBtn = el("button", "yx-chip yx-editor-btn", "撤销");
     undoBtn.type = "button";
@@ -14003,19 +14238,22 @@ const buildEditor = () => {
     const selWrap = el("label", "yx-editor-sync");
     const selCheck = el("input", "yx-editor-check");
     selCheck.type = "checkbox";
-    selCheck.title = "打开后点任意一级/二级/三级对象都是「选中」，不会插进输入框";
+    selCheck.title = "勾选分类或标签进行移动、删除；点分类名称只切换筛选。切换库会清空批量选择。";
     selCheck.addEventListener("change", () => tagLibSelectMode(selCheck.checked));
     selWrap.appendChild(selCheck);
-    selWrap.appendChild(el("span", "", "选择"));
+    const selLabel = el("span", "", "选择标签");
+    selWrap.appendChild(selLabel);
     foot.appendChild(selWrap);
     const moveSelBtn = el("button", "yx-chip yx-editor-btn", "移动");
     moveSelBtn.type = "button";
-    moveSelBtn.title = "把选中的对象移动到别的库/分类";
+    moveSelBtn.title = "移动勾选的标签库项目，不操作画布上的框";
+    moveSelBtn.disabled = true;
     moveSelBtn.addEventListener("click", () => tagLibSelectionAction("move"));
     foot.appendChild(moveSelBtn);
     const delSelBtn = el("button", "yx-chip yx-editor-btn", "删除");
     delSelBtn.type = "button";
-    delSelBtn.title = "删除选中的对象（需要再点一次确认）";
+    delSelBtn.title = "移除勾选的标签库项目（分类包含下级内容），需再次确认";
+    delSelBtn.disabled = true;
     delSelBtn.addEventListener("click", (event) => tagLibSelectionAction("delete", event.currentTarget));
     foot.appendChild(delSelBtn);
     const syncCheck = null;
@@ -14037,6 +14275,7 @@ const buildEditor = () => {
     foot.appendChild(revertBtn);
     const cancelBtn = el("button", "yx-chip yx-editor-btn", "关闭不保存");
     cancelBtn.type = "button";
+    cancelBtn.title = closeX.title;
     cancelBtn.addEventListener("click", () => closePromptEditor(false));
     foot.appendChild(cancelBtn);
     const applyBtn = el("button", "yx-chip yx-editor-btn yx-editor-btn-ok", "应用并关闭");
@@ -14098,6 +14337,7 @@ const buildEditor = () => {
     document.body.appendChild(overlay);
     editorState.dom = {
       overlay, panel, countEl, objList, descField, textField, tagPanel, note, syncCheck,
+      selCheck, selLabel, moveSelBtn, delSelBtn,
       itemPalette, overallPalette, paletteHint,
       lastKey: "desc", areas: { desc: descField.area, text: textField.area }, tagLib,
     };
@@ -14109,19 +14349,25 @@ const buildEditor = () => {
     if (!dom) return;
     const total = editorBoxes().length;
     const on = editorState.checked.size;
-    dom.countEl.textContent = `勾选 ${on} / 共 ${total} 个框`;
+    const current = editorState.active ? ` · 正在编辑 ${itemLabel(editorState.active)}` : "";
+    const label = `勾选 ${on} / 共 ${total} 个框${current}`;
+    if (dom.countEl.textContent !== label) dom.countEl.textContent = label;
   };
 
   const editorLoadActive = () => {
     const dom = editorState.dom;
     if (!dom) return;
+    editorUpdateCount();
     syncPaletteTools();
     const box = editorState.active;
+    dom.activeType = box?.type;
+    dom.activeNo = box?.__no;
     if (!box) {
       dom.descField.area.value = "";
       dom.textField.area.value = "";
       dom.descField.area.disabled = true;
       dom.textField.area.disabled = true;
+      dom.textField.area.placeholder = "请先选择要编辑的框";
       dom.descField.hint.textContent = "";
       dom.textField.hint.textContent = "";
       return;
@@ -14130,9 +14376,11 @@ const buildEditor = () => {
     dom.textField.area.disabled = !!box.lock?.text;
     dom.descField.area.value = String(box.desc || "");
     dom.textField.area.value = String(box.text || "");
-    const where = `改动写入：当前对象 ${itemLabel(box)}`;
+    const where = `仅编辑 ${itemLabel(box)}`;
     dom.descField.hint.textContent = box.lock?.desc ? "描述已锁定" : where;
-    dom.textField.hint.textContent = box.lock?.text ? "文字已锁定" : where;
+    dom.textField.area.title = HEAD_HINT.文字;
+    dom.textField.area.placeholder = box.type === TYPE_TEXT ? "要画在框里的文字（可插入 tag）" : "保留输入，切换为文字框后生效";
+    dom.textField.hint.textContent = box.lock?.text ? "文字已锁定" : box.type === TYPE_TEXT ? where : "非文字框不输出 text";
   };
 
   const editorWriteField = (key, value, discrete = false) => {
@@ -14210,7 +14458,11 @@ const editorSyncToNode = () => {
     if (same && !listChanged) {
       const active = editorState.active;
       const dom = editorState.dom;
-      if (active && (dom.descField.area.disabled !== !!active.lock?.desc || dom.textField.area.disabled !== !!active.lock?.text)) editorLoadActive();
+      if (active && (dom.activeType !== active.type || dom.activeNo !== active.__no ||
+          dom.descField.area.disabled !== !!active.lock?.desc || dom.textField.area.disabled !== !!active.lock?.text)) {
+        if (dom.activeNo !== active.__no) renderEditorObjects();
+        editorLoadActive();
+      }
       return;
     }
     editorState.checked = new Set(picked);
@@ -14292,12 +14544,12 @@ const editorSyncToNode = () => {
   };
 
   const editorPanelSize = () => {
-    const panel = editorState.dom && editorState.dom.panel;
     const vw = Number(globalThis.innerWidth) || 1280;
     const vh = Number(globalThis.innerHeight) || 800;
     const want = editorState.size && typeof editorState.size === "object" ? editorState.size : null;
-    const pw = want && want.w ? Number(want.w) : ((panel && (panel.offsetWidth || 0)) || Math.min(1340, vw * 0.96));
-    const ph = want && want.h ? Number(want.h) : ((panel && (panel.offsetHeight || 0)) || Math.min(840, vh * 0.92));
+    // 居中与应用宽高使用同一组值，不沿用上一次打开时的 max-width / max-height。
+    const pw = Math.round(Math.min(vw - 16, Number(want?.w) > 0 ? Math.max(760, Number(want.w)) : Math.min(1340, vw * 0.96)));
+    const ph = Math.round(Math.min(vh - 16, Number(want?.h) > 0 ? Math.max(460, Number(want.h)) : Math.min(840, vh * 0.92)));
     return { vw, vh, pw, ph };
   };
 
@@ -14331,17 +14583,16 @@ const editorSyncToNode = () => {
     panel.style.margin = "0";
     panel.style.left = Math.round(editorState.pos.x) + "px";
     panel.style.top = Math.round(editorState.pos.y) + "px";
-    if (editorState.size && editorState.size.w && editorState.size.h) {
-      panel.style.width = Math.round(Math.min(vw - 16, Math.max(760, Number(editorState.size.w) || 0))) + "px";
-      panel.style.height = Math.round(Math.min(vh - 16, Math.max(460, Number(editorState.size.h) || 0))) + "px";
-      panel.style.maxWidth = vw - 8 + "px";
-      panel.style.maxHeight = vh - 8 + "px";
-    } else {
-      panel.style.width = "";
-      panel.style.height = "";
-      panel.style.maxWidth = Math.min(1340, vw - 8) + "px";
-      panel.style.maxHeight = Math.min(840, vh - 8) + "px";
-    }
+    panel.style.width = pw + "px";
+    panel.style.height = ph + "px";
+  };
+
+  const keepEditorInView = () => {
+    if (!editorState.open) return;
+    const { vw, vh, pw, ph } = editorPanelSize();
+    const pos = editorState.pos;
+    editorState.pos = { x: clamp(pos.x, 0, vw - pw), y: clamp(pos.y, 0, vh - ph) };
+    applyEditorPos();
   };
 
   const saveEditorPrefs = () => {
@@ -14365,7 +14616,10 @@ const editorSyncToNode = () => {
       if (typeof data.bkDir === "string") tagBackupState.dir = data.bkDir;
       if (data.size && typeof data.size === "object" && data.size.w) {
         editorState.size = { w: Number(data.size.w) || 0, h: Number(data.size.h) || 0 };
-        applyEditorPos();
+        if (editorState.open) {
+          editorCenterPos();
+          applyEditorPos();
+        }
       }
       void data;
     }).catch(() => { /* 忽略 */ });
@@ -14402,6 +14656,7 @@ const editorSyncToNode = () => {
     editorState.pos = null;
     editorCenterPos();
     applyEditorPos();
+    window.addEventListener("resize", keepEditorInView);
     renderEditorObjects();
     editorUpdateCount();
     editorLoadActive();
@@ -14411,6 +14666,11 @@ const editorSyncToNode = () => {
   const closePromptEditor = (apply) => {
     if (!editorState.open) return;
     if (apply && state.cancelPalette && !state.cancelPalette.canSwitch()) return;
+    window.removeEventListener("resize", keepEditorInView);
+    tagLib.closeLibMenu?.();
+    hideTagActsFloat();
+    editorState.dom.delSelBtn.__yxDisarm?.();
+    if (tagLib.selectMode) tagLibSelectMode(false);
     editorState.undo.length = 0;
     editorState.redo.length = 0;
     if (editorState.timer) {
@@ -14507,6 +14767,7 @@ const editorSyncToNode = () => {
   state.clipboardLabel = clipboardLabel;
   state.resetUndo = resetUndo;
   syncBarButtons();
+  if (wData && (!wData.value || wData.value === "{}")) wData.value = serialize();
   resetUndo();
   loadPresetStore();
   loadEditorPrefs();
